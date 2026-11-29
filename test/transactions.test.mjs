@@ -37,7 +37,8 @@ const BACKEND_FILTERS = [
 test("the transaction list offers the filters the API reads, and sends them as they are", async (t) => {
   const calls = recordFetch(t, () => ({ count: 0, results: [] }));
   const { properties } = TOOLS.get("didit_transaction_list").def.inputSchema;
-  const offered = Object.keys(properties).filter((key) => !["organization_id", "application_id", "limit", "offset"].includes(key));
+  // `compact` shapes the result (response-shaping.ts) and never reaches the API.
+  const offered = Object.keys(properties).filter((key) => !["organization_id", "application_id", "limit", "offset", "compact"].includes(key));
   assert.deepEqual(offered.sort(), [...BACKEND_FILTERS].sort());
 
   await call("didit_transaction_list", { status: "IN_REVIEW,DECLINED", flagged: true, start_date: "2026-11-01", limit: "5" });

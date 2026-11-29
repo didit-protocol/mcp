@@ -4,6 +4,7 @@ import { searchVendorUsers } from "./search";
 import { ENTITY_STATUSES, VENDOR_FILTER_PROPS } from "./shared-schema";
 import { ORG_APP_PROPS } from "../orgapp";
 import { assertBoolean, DiditError, MAX_BATCH_IDS, pathSegment } from "../security";
+import { COMPACT_PROP } from "../response-shaping";
 
 // Vendor users — the console resource is `vendor-users`, org/app-scoped. Every tool names a person
 // by vendor_data; the bulk status route takes internal ids only, so one person's status is set
@@ -77,6 +78,7 @@ export const VENDOR_USER_TOOLS: readonly RegisteredTool[] = [
           search: { type: "string", description: "vendor_data, name or email" },
           limit: { type: "string" },
           offset: { type: "string" },
+          ...COMPACT_PROP,
         },
       },
     },

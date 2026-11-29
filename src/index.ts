@@ -116,6 +116,7 @@ import {
   type OrganizationAccess,
 } from "./permissions";
 import { liveAccessFor } from "./live-access";
+import { INCLUDE_DETAILS_PROP, shapeResult, splitResponseFlags } from "./response-shaping";
 import {
   FULL_SELECTION,
   SELECTABLE_TOOLSET_IDS,
@@ -904,7 +905,8 @@ export function createServer(
         "top-up dialog with the amount filled in; replace the number to change it) or `next_steps.automatic_top_up_url` " +
         "(save a card and turn on automatic top-up so the balance never runs out). Didit tools never charge a card. " +
         "Meanwhile keep building in the organization's sandbox application (`mode: sandbox` in didit_context_get), " +
-        "which is never billed.",
+        "which is never billed. The price catalog and usage breakdowns (special_add_on_prices, top_up_discount_tiers, " +
+        "usage_by_country, top_up_history, *_usage_summary) need `include_details: true`.",
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -912,6 +914,7 @@ export function createServer(
           date_from: { type: "string", description: "Usage from (YYYY-MM-DD); never filters the balance" },
           date_to: { type: "string" },
           usage_application_ids: { type: "array", items: { type: "string" } },
+          ...INCLUDE_DETAILS_PROP,
         },
       },
     },
@@ -1459,7 +1462,7 @@ export function createServer(
   // handlers forward the call a schema-honouring model would have made. READ
   // tools only — on an update tool a `""` can mean "clear this field", and a
   // dropped one would PATCH nothing and report success.
-  const args = dropBlankOptionals(
+  let args = dropBlankOptionals(
     stripRoutingIds(toolArgs),
     annotate(name).readOnlyHint ? inputSchemaByTool.get(name) : undefined,
   );
@@ -1637,6 +1640,10 @@ export function createServer(
     // (up to MCP_INTROSPECTION_CACHE_TTL_MS old) must not refuse a role the person has now.
     if (permission === "deny" && !liveChecked) throw missingPermissionError(wakeshift?.permissionAs(name) ?? name);
 
+    // include_details / include_media / compact shape the result below; the handler never sees them.
+    const shaping = splitResponseFlags(name, args);
+    args = shaping.args;
+
     let result: any;
 
     // Multi-tenant caller invoked a per-app list tool with no resolvable scope: span all apps
@@ -1762,6 +1769,9 @@ export function createServer(
     // Wakeshift: subscribe the conversation to what this call started (a session, an
     // import job, a transaction). Never fails the call.
     if (wakeshift) await wakeshift.after(name, args ?? {}, result);
+
+    // Smaller results by default (response-shaping.ts): the opt-in inputs bring the rest back.
+    result = shapeResult(name, result, shaping.flags);
 
     // Apply the endpoint's data boundary to BOTH response channels, including modern RPC.
     result = applyCatalogResult(profile, name, result);

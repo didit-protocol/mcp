@@ -301,6 +301,16 @@ The server also sends **instructions** on connect (where to start, how organizat
   No tool charges a card: when credit or a plan change is needed, the tools return console links (`next_steps.top_up_url` opens the top-up dialog with the amount filled in) and the person pays there.
   The local stdio server and the unlisted `/mcp/payments` endpoint (below) also offer `didit_org_top_up`.
 
+### Result size
+
+Results are kept small by default. Three optional boolean inputs bring the rest back:
+
+- `include_details` on `didit_org_get_balance` adds the price catalog and the usage breakdowns: `special_add_on_prices`, `top_up_discount_tiers`, `usage_by_country`, `top_up_history` and the per-channel `*_usage_summary` blocks. By default you get the balance, the automatic top-up settings, `free_credit`, `usage_summary` and `next_steps`.
+- `include_media` on `didit_session_list` and `didit_session_search` keeps the presigned portrait, selfie, face-match clip, video and document links on each row. `didit_session_get_decision` always returns them for one session.
+- `compact` on `didit_session_list`, `didit_session_search`, `didit_workflow_list`, `didit_transaction_list`, `didit_transaction_search`, `didit_case_list`, `didit_case_search`, `didit_vendor_user_list`, `didit_vendor_business_list` and `didit_report_list` keeps only each row's identifiers, status, decision, dates, labels and counts, plus the paging fields.
+
+`didit_workflow_delete` confirms with `deleted`, `archived`, `workflow_id` and, when known, `version_uuid`, `status` and `note`. It never returns the workflow's configuration.
+
 ### Agent payments (`/mcp/payments`, stdio)
 
 The directory-listed connectors (`/mcp`, `/mcp/chatgpt` and `/mcp/claude`) never move money: `didit_org_top_up` is not in their catalog and a call to it is refused with the console link.

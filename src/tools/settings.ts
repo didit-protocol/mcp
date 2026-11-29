@@ -258,9 +258,28 @@ export async function updateWorkflow(uuid: string, data: Record<string, any>): P
   return apiRequest(orgAppPath(`/verification-settings/${pathSegment(uuid, "workflow_id")}/`), { method: "PATCH", json: patch });
 }
 
+/** The confirmation of a delete or an archive. Never the workflow's configuration: the API answers
+ *  with all of it, about 200 KB for a large workflow, to confirm one change (MCP Directory review). */
+function workflowDeletion(uuid: string, outcome: "deleted" | "archived", record: any): Record<string, unknown> {
+  const row = record && typeof record === "object" && !Array.isArray(record) ? record : {};
+  const ids = {
+    workflow_id: typeof row.workflow_id === "string" ? row.workflow_id : uuid,
+    ...(typeof row.uuid === "string" ? { version_uuid: row.uuid } : {}),
+  };
+  if (outcome === "deleted") return { deleted: true, archived: false, ...ids };
+  return {
+    deleted: false,
+    archived: true,
+    ...ids,
+    ...(typeof row.status === "string" ? { status: row.status } : {}),
+    note: "The API would not delete this workflow version, so the workflow was archived instead.",
+  };
+}
+
 export async function deleteWorkflow(uuid: string): Promise<any> {
   try {
-    return await apiRequest(orgAppPath(`/verification-settings/${pathSegment(uuid, "workflow_id")}/`), { method: "DELETE" });
+    const deleted = await apiRequest(orgAppPath(`/verification-settings/${pathSegment(uuid, "workflow_id")}/`), { method: "DELETE" });
+    return workflowDeletion(uuid, "deleted", deleted);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (!/only version|only draft versions|archive it instead/i.test(message)) throw error;
@@ -270,11 +289,6 @@ export async function deleteWorkflow(uuid: string): Promise<any> {
       method: "PATCH",
       json: { is_archived: true, status: current.status },
     });
-    return {
-      ...archived,
-      deleted: false,
-      archived: true,
-      note: "The API would not delete this workflow version, so the workflow was archived instead.",
-    };
+    return workflowDeletion(uuid, "archived", { workflow_id: current.workflow_id, uuid: current.uuid, status: current.status, ...archived });
   }
 }

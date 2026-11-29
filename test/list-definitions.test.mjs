@@ -238,9 +238,13 @@ test("the tool list stays within its budget", async () => {
     // monitoring, AML hits and overrides of a session, KYB parties, regulatory reports, webhook deliveries. The list
     // would stand at 366,000 without three cuts made with them: the rule contract is written once, on
     // didit_transaction_rule_create (7.4 KB), and the routing ids (14 KB) and paging of every tool take fewer words.
-    ["a signed-in person on the hosted server", { hosted: true }, PERSON, 348_043],
+    // By 1,775 bytes (779 on the short catalog) for the opt-in result inputs of an internal issue (response-shaping.ts):
+    // `compact` on ten list and search tools, `include_media` on the session list and search, `include_details` on
+    // the balance, and the balance sentence naming what include_details adds. They let the default results shrink
+    // (the balance from 175 KB to under 10 KB, the session list without its presigned portraits).
+    ["a signed-in person on the hosted server", { hosted: true }, PERSON, 349_818],
     // A management grant also receives the six Authentication setup schemas.
-    ["a hosted management grant", { hosted: true }, { ...PERSON, scopes: ["didit:management"] }, 357_968],
+    ["a hosted management grant", { hosted: true }, { ...PERSON, scopes: ["didit:management"] }, 359_743],
     // Raised by 200 bytes with them: the questionnaire shapes (980) and questionnaire_uuid (651)
     // reach an API key connection too, and together took its list to 207,087. By 1 KB with the
     // questionnaire round-trip text above: the API key list moved to 207,982. By 1 KB with the
@@ -249,8 +253,8 @@ test("the tool list stays within its budget", async () => {
     // (the primary secret included) got the six Authentication setup tools a management grant has
     // (service-didit-auth v3.208, a key without scopes covers every resource): 236,999 bytes.
     // By 779 bytes with kyb_key_people_document_ai_prefill, as above.
-    ["an API key connection", { hosted: true, apiKey: true }, KEY, 288_427],
-    ["the short catalog", { hosted: true, selection: parseSelection(CORE_TOOLSET, false) }, PERSON, 36_091],
+    ["an API key connection", { hosted: true, apiKey: true }, KEY, 290_202],
+    ["the short catalog", { hosted: true, selection: parseSelection(CORE_TOOLSET, false) }, PERSON, 36_870],
   ];
   for (const [label, options, authInfo, budget] of budgets) {
     const bytes = definitionBytes(await listed(options, authInfo));

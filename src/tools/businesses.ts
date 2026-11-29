@@ -4,6 +4,7 @@ import { searchVendorBusinesses } from "./search";
 import { ENTITY_STATUSES, VENDOR_FILTER_PROPS } from "./shared-schema";
 import { mapWithConcurrency, ORG_APP_PROPS } from "../orgapp";
 import { assertBoolean, DiditError, pathSegment } from "../security";
+import { COMPACT_PROP } from "../response-shaping";
 
 // Vendor businesses — the console resource is `vendor-businesses`, org/app-scoped (these are
 // vendor business ENTITIES, not KYB sessions — KYB sessions are the separate `businesses`/
@@ -88,6 +89,7 @@ export const VENDOR_BUSINESS_TOOLS: readonly RegisteredTool[] = [
           search: { type: "string", description: "vendor_data, name or registration number" },
           limit: { type: "string" },
           offset: { type: "string" },
+          ...COMPACT_PROP,
         },
       },
     },

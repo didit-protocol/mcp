@@ -23,6 +23,7 @@ import {
   setWorkflowGraph,
   validateWorkflowGraph,
 } from "./workflow-graph";
+import { COMPACT_PROP } from "../response-shaping";
 
 // The workflow tools: settings (tools/settings.ts), the graph (tools/workflow-graph.ts) and the
 // feature-config contract this server ships with. Their handlers live in those modules; this one
@@ -88,6 +89,7 @@ export const WORKFLOW_TOOLS: readonly RegisteredTool[] = [
             description: "Annotate each non-archived row with whether it does age assurance, and how. Required to find workflows that check age from the document.",
           },
           ...PAGE_PROPS,
+          ...COMPACT_PROP,
         },
       },
     },

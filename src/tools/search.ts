@@ -12,6 +12,7 @@ import { listBusinesses } from "./businesses";
 import { listEveryWorkflow, getWorkflow, isPublishedVersion, labelWorkflowVersion, WORKFLOW_IDS_NOTE } from "./settings";
 import { DiditError } from "../security";
 import { pageParams } from "../paging";
+import { COMPACT_PROP, INCLUDE_MEDIA_PROP } from "../response-shaping";
 
 // Cross-org/app aggregate search in ONE tool call. Where the backend exposes an org-level
 // endpoint (sessions/transactions/cases), we query it once per org — each row already
@@ -587,6 +588,8 @@ export const SEARCH_TOOLS: readonly RegisteredTool[] = [
           ...ORG_APP_PROPS,
           ...APPLICATION_IDS_PROP,
           ...SESSION_FILTER_PROPS,
+          ...INCLUDE_MEDIA_PROP,
+          ...COMPACT_PROP,
         },
       },
     },
@@ -612,6 +615,7 @@ export const SEARCH_TOOLS: readonly RegisteredTool[] = [
           limit: { type: "number", description: "Max results after merging (default 20, max 200)" },
           ...ORG_APP_PROPS,
           ...APPLICATION_IDS_PROP,
+          ...COMPACT_PROP,
         },
       },
     },
@@ -637,6 +641,7 @@ export const SEARCH_TOOLS: readonly RegisteredTool[] = [
           limit: { type: "number", description: "Max results after merging (default 20, max 200)" },
           ...ORG_APP_PROPS,
           ...APPLICATION_IDS_PROP,
+          ...COMPACT_PROP,
         },
       },
     },

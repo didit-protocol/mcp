@@ -3,6 +3,7 @@ import type { RegisteredTool } from "./registry";
 import { searchTransactions } from "./search";
 import { ORG_APP_PROPS } from "../orgapp";
 import { DiditError, pathSegment } from "../security";
+import { COMPACT_PROP } from "../response-shaping";
 
 // Transaction-monitoring (KYT) rule schemas. These mirror the engine-facing
 // fields in service-didit-verification's TransactionRule serializers. The MCP
@@ -623,6 +624,7 @@ export const TRANSACTION_TOOLS: readonly RegisteredTool[] = [
           travel_rule_status: { type: "string" },
           limit: { type: "string" },
           offset: { type: "string" },
+          ...COMPACT_PROP,
         },
       },
     },

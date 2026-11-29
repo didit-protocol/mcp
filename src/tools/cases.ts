@@ -5,6 +5,7 @@ import { CASE_FILTER_PROPS } from "./shared-schema";
 import { ORG_APP_PROPS } from "../orgapp";
 import { PAGE_PROPS, pageParams } from "../paging";
 import { assertBoolean, pathSegment, DiditError } from "../security";
+import { COMPACT_PROP } from "../response-shaping";
 
 // Case management — org/app-scoped console resource. Read/create are dedicated tools;
 // the many per-case actions fold into one action-dispatch tool to keep the surface small.
@@ -157,6 +158,7 @@ export const CASE_TOOLS: readonly RegisteredTool[] = [
           date_to: { type: "string", description: "YYYY-MM-DD" },
           ordering: { type: "string", enum: ["-created_at", "created_at", "due_at", "-due_at"] },
           ...PAGE_PROPS,
+          ...COMPACT_PROP,
         },
       },
     },

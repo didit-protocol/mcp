@@ -3,6 +3,7 @@ import type { RegisteredTool } from "./registry";
 import { PAGE_PROPS, pageParams } from "../paging";
 import { ORG_APP_PROPS } from "../orgapp";
 import { DiditError, pathSegment } from "../security";
+import { COMPACT_PROP } from "../response-shaping";
 
 // Async export reports — org/app-scoped console resource.
 
@@ -123,6 +124,7 @@ export const REPORT_TOOLS: readonly RegisteredTool[] = [
           },
           q: { type: "string", description: "Search by any part of the report id, or of the name or email of the person who asked for it." },
           ...PAGE_PROPS,
+          ...COMPACT_PROP,
         },
       },
     },

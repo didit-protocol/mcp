@@ -11,6 +11,7 @@ import { createSessionPdfDownload } from "../session-pdf-download";
 import { createSignatureDownload } from "../signature-download";
 import { pathSegment, assertBoolean, assertSafeWebhookUrl, DiditError, narrowingFilters } from "../security";
 import { withoutScope } from "./compliance";
+import { COMPACT_PROP, INCLUDE_MEDIA_PROP } from "../response-shaping";
 
 // createSession stays on the wired developer /session/ endpoint (accepts the user Bearer via
 // IsValidUserOrgClient). Session LIST / bulk-delete / reviews are org/app-scoped console
@@ -676,6 +677,8 @@ export const SESSION_TOOLS: readonly RegisteredTool[] = [
           offset: { type: "string", description: "Pagination offset" },
           ...SESSION_FILTER_PROPS,
           ordering: { type: "string", enum: ["-created_at", "created_at", "-updated_at", "updated_at"] },
+          ...INCLUDE_MEDIA_PROP,
+          ...COMPACT_PROP,
         },
       },
     },
