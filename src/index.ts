@@ -576,8 +576,9 @@ export function serverDescriptorOf(server: Server): ServerDescriptor {
  * var would grant the staff surface to every remote caller; only per-token introspection
  * can mark a hosted caller privileged). The stdio server keeps both conveniences.
  *
- * `profile` selects the catalog served (see chatgpt-app.ts): `full` (default) or `chatgpt`,
- * the reduced allow-list the hosted server exposes at /mcp/chatgpt for the ChatGPT app store.
+ * `profile` selects the catalog served (see chatgpt-app.ts): `full` (default), `chatgpt`,
+ * the reduced allow-list the hosted server exposes at /mcp/chatgpt for the ChatGPT app store, or
+ * `claude`, the full catalog without Travel Rule writes that /mcp/claude lists in Claude's directory.
  *
  * `selection` is what one connection asked to load (toolsets.ts): which toolsets tools/list
  * returns and whether the connection is read-only. Omitted, nothing is narrowed. The entry
@@ -612,8 +613,9 @@ export function createServer(
   // The reduced ChatGPT catalog is an allow-list that was reviewed tool by tool, descriptor by
   // descriptor. It is served exactly as it is defined: never narrowed by a selection, never
   // trimmed, with no discovery tools, instructions or prompts. Everything below that is new
-  // behaviour is gated on `lean`.
-  const lean = profile === "full";
+  // behaviour is gated on `lean`. The Claude directory catalog is the full catalog minus the
+  // Travel Rule writes, so it behaves as `full` in everything else.
+  const lean = profile !== "chatgpt";
   const selection: CatalogSelection = lean ? options.selection ?? FULL_SELECTION : FULL_SELECTION;
   // Wakeshift (wakeshift.ts): handed in by http.ts only when it is on, and served only on the
   // hosted full profile (every toolset selection of it). stdio and the ChatGPT catalog never see it.
@@ -621,6 +623,9 @@ export function createServer(
   // The watch tools Wakeshift adds read Didit and change no Didit data (wakeshift.ts): read-only.
   const annotate = (name: string): ReturnType<typeof annotationsFor> =>
     wakeshift?.readOnly(name) ? { ...annotationsFor(name), readOnlyHint: true, destructiveHint: false } : annotationsFor(name);
+  // The annotation a catalog profile reads to keep a tool (chatgpt-app.ts): the Claude directory
+  // catalog offers only Travel Rule tools annotated read-only.
+  const readOnlyTool = (name: string): boolean => annotate(name).readOnlyHint === true;
   // THE money gate of the hosted server. Every hosted endpoint hides and refuses didit_org_top_up
   // unless it passes `moneyTools: true`, and only the unlisted /mcp/payments endpoint does (http.ts).
   // It never opens on a reduced catalog profile (the ChatGPT catalog has no credit-purchase flow),
@@ -1288,7 +1293,7 @@ export function createServer(
   const usable = usableBy(extra?.authInfo);
   // Endpoint catalog profile (chatgpt-app.ts): the ChatGPT endpoint offers only the
   // allow-listed tools, with restricted input properties removed from their schemas.
-  const allowed = applyCatalogProfile(usable, profile);
+  const allowed = applyCatalogProfile(usable, profile, readOnlyTool);
   // The connection's selection (toolsets.ts): list what it asked to load, trimmed of what a
   // model does not need repeated, and keep the rest one step away through the discovery tools.
   // They appear only when something the caller may use is left out of the list.
@@ -1534,7 +1539,7 @@ export function createServer(
 
   // Mirror of the tools/list catalog profile: a tool (or an input property) the endpoint does
   // not offer is refused even if the client memorised it from the full catalog.
-  const profileRefusal = catalogProfileRefusal(profile, name, callArgs);
+  const profileRefusal = catalogProfileRefusal(profile, name, callArgs, readOnlyTool);
   if (profileRefusal) {
     return { content: [{ type: "text", text: profileRefusal }], isError: true };
   }
@@ -1548,7 +1553,7 @@ export function createServer(
   // The discovery tools (tools/discovery.ts) answer from the caller's own catalog: no Didit call.
   // Same catalog as tools/list: what the caller may use, cut to this endpoint's profile.
   if (lean && (name === TOOL_SEARCH || name === TOOL_DESCRIBE)) {
-    const catalog = discoverable(applyCatalogProfile(usableBy(authInfo), profile), authInfo);
+    const catalog = discoverable(applyCatalogProfile(usableBy(authInfo), profile, readOnlyTool), authInfo);
     const found = name === TOOL_SEARCH ? searchTools(catalog, callArgs) : describeTools(catalog, callArgs);
 
     return { content: [{ type: "text", text: JSON.stringify(found) }], structuredContent: found };

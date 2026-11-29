@@ -17,7 +17,7 @@ import { noteRefusalReason, noteRequestCredentials, watchHostedRequest } from ".
 import { answerFormatFor, isBrowserNavigation, namesMcpMediaType } from "./accept";
 import { defaultToolsets, selectionFromRequest } from "./toolsets";
 import { modernGate, isModernRequest, handleModernRpc } from "./mcp-modern";
-import { mountDomainChallenge, mountProfileEndpoint, mountWidgetFonts, profileEndpointPaths, type CatalogProfile } from "./chatgpt-app";
+import { mountDomainChallenge, mountProfileEndpoints, mountWidgetFonts, profileEndpointPaths, type CatalogProfile } from "./chatgpt-app";
 import { mountInvestigatorAgentEndpoint } from "./investigator-agent";
 import { DiditTokenVerifier } from "./auth/verifier";
 import { IntrospectionTokenVerifier } from "./auth/introspection-verifier";
@@ -291,12 +291,12 @@ export async function createHttpApp(): Promise<express.Express> {
     }),
   );
 
-  // A reduced catalog profile may be a second protected resource on the same server (see chatgpt-app.ts).
-  const profileEndpoint = mountProfileEndpoint(app, { oauthMetadata, resourceServerUrl, scopesSupported: MCP_SCOPES_SUPPORTED });
+  // Each reduced catalog profile is another protected resource on the same server (see chatgpt-app.ts).
+  const profileEndpoints = mountProfileEndpoints(app, { oauthMetadata, resourceServerUrl, scopesSupported: MCP_SCOPES_SUPPORTED });
 
   // A person who opens the server's address in a browser gets the page that says how to connect
   // (connect-page.ts; the open-source build has none). The routes below decide who that is.
-  const sendConnectPage = connectPage({ mcpUrl: MCP_RESOURCE_URI, chatgpt: profileEndpoint !== undefined });
+  const sendConnectPage = connectPage({ mcpUrl: MCP_RESOURCE_URI, chatgpt: profileEndpoints.some((endpoint) => endpoint.profile === "chatgpt") });
 
   app.get("/healthz", (_req, res) => {
     res.json({ status: "ok", service: "didit-mcp-server", version: SERVER_VERSION, features: SERVER_FEATURES });
@@ -322,7 +322,7 @@ export async function createHttpApp(): Promise<express.Express> {
   // challenge points at its own metadata URL and the client requests a token for the right
   // resource indicator. The dispatch is identical apart from the profile handed to the server.
   // `moneyTools` is the one explicit money gate (index.ts createServer): false everywhere except
-  // the unlisted payments endpoint, so the directory-listed /mcp and /mcp/chatgpt never move money.
+  // the unlisted payments endpoint, so the directory-listed /mcp, /mcp/chatgpt and /mcp/claude never move money.
   //
   // The bare address (`https://mcp.didit.me`) is `/mcp` under a second address, not another resource:
   // the same catalog, the same sign-in, the same challenge. It is what a person has in the address bar
@@ -331,7 +331,7 @@ export async function createHttpApp(): Promise<express.Express> {
   // connector signed in and was told "no MCP server was found at the provided URL" (13 Nov 2026).
   const endpoints: Array<{ path: string; also?: string; profile: CatalogProfile; resourceUrl: URL; moneyTools: boolean }> = [
     { path: "/mcp", also: BARE_ADDRESS, profile: "full", resourceUrl: resourceServerUrl, moneyTools: false },
-    ...(profileEndpoint ? [{ ...profileEndpoint, moneyTools: false }] : []),
+    ...profileEndpoints.map((endpoint) => ({ ...endpoint, moneyTools: false })),
     { path: MCP_PAYMENTS_PATH, profile: "full", resourceUrl: paymentsResourceUrl, moneyTools: true },
   ];
 

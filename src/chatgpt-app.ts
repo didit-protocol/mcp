@@ -7,7 +7,9 @@ import type { OAuthMetadata } from "@modelcontextprotocol/sdk/shared/auth.js";
 // index.ts, http.ts and mcp-modern.ts expect (so they compile unchanged): one `full` catalog,
 // no widgets, no extra endpoint.
 
-export type CatalogProfile = "full" | "chatgpt";
+export type CatalogProfile = "full" | "chatgpt" | "claude";
+
+export type ReadOnlyLookup = (name: string) => boolean;
 
 export interface CatalogTool {
   name: string;
@@ -15,7 +17,7 @@ export interface CatalogTool {
   [key: string]: unknown;
 }
 
-export function applyCatalogProfile(tools: readonly CatalogTool[], _profile: CatalogProfile): CatalogTool[] {
+export function applyCatalogProfile(tools: readonly CatalogTool[], _profile: CatalogProfile, _readOnly?: ReadOnlyLookup): CatalogTool[] {
   return [...tools];
 }
 
@@ -27,6 +29,7 @@ export function catalogProfileRefusal(
   _profile: CatalogProfile,
   _name: string,
   _args: Record<string, unknown> | undefined,
+  _readOnly?: ReadOnlyLookup,
 ): string | undefined {
   return undefined;
 }
@@ -76,9 +79,9 @@ export interface ProfileEndpoint {
   resourceUrl: URL;
 }
 
-export function mountProfileEndpoint(
+export function mountProfileEndpoints(
   _app: Express,
   _options: { oauthMetadata: OAuthMetadata; resourceServerUrl: URL; scopesSupported: string[] },
-): ProfileEndpoint | undefined {
-  return undefined;
+): ProfileEndpoint[] {
+  return [];
 }

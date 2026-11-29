@@ -303,7 +303,7 @@ The server also sends **instructions** on connect (where to start, how organizat
 
 ### Agent payments (`/mcp/payments`, stdio)
 
-The directory-listed connectors (`/mcp` and `/mcp/chatgpt`) never move money: `didit_org_top_up` is not in their catalog and a call to it is refused with the console link.
+The directory-listed connectors (`/mcp`, `/mcp/chatgpt` and `/mcp/claude`) never move money: `didit_org_top_up` is not in their catalog and a call to it is refused with the console link.
 `https://mcp.didit.me/mcp/payments` is a separate, unlisted endpoint for coding agents that may top up the organization's saved card once a person turned that on.
 It uses the same OAuth sign-in and tokens as `/mcp` (its own protected-resource metadata is at `/.well-known/oauth-protected-resource/mcp/payments`), serves the full catalog plus `didit_org_top_up`, and is never submitted to a directory.
 An [API key connection](#connect-with-an-api-key-headless-agents-and-ci) gets the same tool there, under the same switch.
@@ -968,7 +968,7 @@ The hosted server writes one line to stderr for a request it refused, and one fo
 
 | Line | What it counts |
 | --- | --- |
-| `hosted request refused: <reason> status=<status> credential=<kind>` | One request to `/mcp`, `/mcp/chatgpt` or `/mcp/payments` that was answered with a refusal, by why it was refused and with which HTTP status. A successful call writes nothing. |
+| `hosted request refused: <reason> status=<status> credential=<kind>` | One request to `/mcp`, `/mcp/chatgpt`, `/mcp/claude` or `/mcp/payments` that was answered with a refusal, by why it was refused and with which HTTP status. A successful call writes nothing. |
 | `hosted request not answered: client_closed status=<status> credential=<kind>` | One request that arrived and was cut off before its answer (the client gave up, or the balancer's timeout did): the shape a connector reports as `502`. `status=0` means nothing was sent, so the caller saw a dropped connection. |
 
 `<reason>` is one of these, and a test pins the exact text of each one:
