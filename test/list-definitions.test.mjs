@@ -242,9 +242,14 @@ test("the tool list stays within its budget", async () => {
     // `compact` on ten list and search tools, `include_media` on the session list and search, `include_details` on
     // the balance, and the balance sentence naming what include_details adds. They let the default results shrink
     // (the balance from 175 KB to under 10 KB, the session list without its presigned portraits).
-    ["a signed-in person on the hosted server", { hosted: true }, PERSON, 349_818],
+    // By 485 bytes (measured) for the backend contract of 29 Nov (sha256:e66e171a) and the proof-of-address
+    // age_months note in the allow-list help: the contract gives poa_documents_allowed its own shape and
+    // example with age_months (service-didit-verification#3671) and rewrites the capture-method and Face Match
+    // descriptions (#3984); the help said every entry becomes {enabled:1}, which taught callers an entry with no age
+    // window, and now says to keep age_months. The short catalog carries neither and shrank by 46 bytes.
+    ["a signed-in person on the hosted server", { hosted: true }, PERSON, 350_303],
     // A management grant also receives the six Authentication setup schemas.
-    ["a hosted management grant", { hosted: true }, { ...PERSON, scopes: ["didit:management"] }, 359_743],
+    ["a hosted management grant", { hosted: true }, { ...PERSON, scopes: ["didit:management"] }, 360_228],
     // Raised by 200 bytes with them: the questionnaire shapes (980) and questionnaire_uuid (651)
     // reach an API key connection too, and together took its list to 207,087. By 1 KB with the
     // questionnaire round-trip text above: the API key list moved to 207,982. By 1 KB with the
@@ -252,8 +257,9 @@ test("the tool list stays within its budget", async () => {
     // By 30,268 bytes with the Bank data tools: 231,880 bytes. By 5,119 bytes when a full-access key
     // (the primary secret included) got the six Authentication setup tools a management grant has
     // (service-didit-auth v3.208, a key without scopes covers every resource): 236,999 bytes.
-    // By 779 bytes with kyb_key_people_document_ai_prefill, as above.
-    ["an API key connection", { hosted: true, apiKey: true }, KEY, 290_202],
+    // By 779 bytes with kyb_key_people_document_ai_prefill, as above. By 485 with the contract of 29 Nov and the
+    // POA age_months note, as above.
+    ["an API key connection", { hosted: true, apiKey: true }, KEY, 290_687],
     ["the short catalog", { hosted: true, selection: parseSelection(CORE_TOOLSET, false) }, PERSON, 36_870],
   ];
   for (const [label, options, authInfo, budget] of budgets) {

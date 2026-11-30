@@ -261,6 +261,66 @@ test("BANK_VERIFICATION advertises the per-country methods, their order and the 
   }
 });
 
+test("PROOF_OF_ADDRESS advertises each document's age_months, with an example that carries it", async () => {
+  // A customer built a POA node through the graph API from the old contract,
+  // which said "Same shape as OCR's documents_allowed" and showed
+  // {"ESP": {"UTILITY_BILL": {"enabled": 1}}}. The stored entries had no
+  // age_months, so every upload hit a KeyError in the issue-date check and
+  // returned a 500. An agent copies the shape and the example verbatim, so both
+  // must name age_months, and so must every tool that carries a config.
+  const field = FEATURE_CONFIG_SCHEMA.features.PROOF_OF_ADDRESS.fields.poa_documents_allowed;
+  assert.ok(field.shape.includes('"age_months"'), `poa_documents_allowed shape has no age_months. ${REFRESH}`);
+  assert.ok(!field.shape.includes('"sides"'), `poa_documents_allowed still advertises OCR's shape. ${REFRESH}`);
+  for (const [country, docs] of Object.entries(field.example)) {
+    for (const [doc, entry] of Object.entries(docs)) {
+      assert.equal(typeof entry.age_months, "number", `example ${country}.${doc} has no age_months. ${REFRESH}`);
+    }
+  }
+  assert.match(field.description, /age_months/, `poa_documents_allowed never explains age_months. ${REFRESH}`);
+
+  const tools = await listAdvertisedTools();
+  for (const name of CONFIG_CARRYING_TOOLS) {
+    const tool = tools.find((t) => t.name === name);
+    if (!tool) continue; // preview_graph is gated in some catalogs
+    assert.ok(
+      toolText(tool).includes(JSON.stringify(field.shape).slice(1, -1)),
+      `${name} does not advertise the poa_documents_allowed shape.`,
+    );
+  }
+  // The hand-written normalization help says every allow-list becomes {enabled:1}; on its own that
+  // taught the same enabled-only entry, so both copies of it must also name the age window.
+  const create = tools.find((t) => t.name === "didit_workflow_create");
+  const featureHelp = create.inputSchema.properties.features.items.properties.config.description;
+  const graphHelp = tools.find((t) => t.name === "didit_workflow_set_graph").inputSchema.properties.graph.description;
+  for (const [where, help] of [["feature config", featureHelp], ["graph", graphHelp]]) {
+    assert.match(help, /poa_documents_allowed entries also take age_months/, `${where} help never names age_months`);
+    assert.match(help, /-1 for no limit/, `${where} help never says how to accept any document age`);
+  }
+
+  // What an agent gets when it asks the MCP for the POA config directly.
+  const reply = await withServer(undefined, (client) =>
+    client.callTool({ name: "didit_workflow_get_feature_config_schema", arguments: { feature: "PROOF_OF_ADDRESS" } }),
+  );
+  const served = JSON.parse(reply.content[0].text).features.PROOF_OF_ADDRESS.fields.poa_documents_allowed;
+  assert.deepEqual(served, field);
+});
+
+test("OCR's image_capture_methods_allowed says an empty list means camera scan only", async () => {
+  // service-didit-verification#3984: an OCR step with an empty capture-method list used
+  // to fall back to the account default, which allows UPLOAD, so a "camera scan only" workflow still
+  // let people upload a gallery photo. The backend now reads an empty list as CAMERA_SCAN only. The
+  // old description ("falls back to the account default") would have an agent set [] to mean "any".
+  const field = FEATURE_CONFIG_SCHEMA.features.OCR.fields.image_capture_methods_allowed;
+  assert.match(field.description, /empty list means CAMERA_SCAN only/, `stale capture-method meaning. ${REFRESH}`);
+  assert.doesNotMatch(field.description, /An empty list falls back to the account default/, REFRESH);
+
+  const reply = await withServer(undefined, (client) =>
+    client.callTool({ name: "didit_workflow_get_feature_config_schema", arguments: { feature: "OCR" } }),
+  );
+  const served = JSON.parse(reply.content[0].text).features.OCR.fields.image_capture_methods_allowed;
+  assert.deepEqual(served, field);
+});
+
 test("the advertised feature enum comes from the contract, not from a literal", async () => {
   const tools = await listAdvertisedTools();
   const create = tools.find((t) => t.name === "didit_workflow_create");

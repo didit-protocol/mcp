@@ -73,6 +73,13 @@ const WORKFLOW_OPERATORS = [
   "is_not_empty", "regex", "fuzzy_match",
 ];
 const WORKFLOW_SESSION_STATUSES = ["Approved", "Declined", "In Review", "Determine"];
+// What a proof-of-address entry keeps besides `enabled`. The normalization help below says every
+// allow-list becomes {ISO3:{CODE:{enabled:1}}}, which read alone taught callers an entry with no
+// age window. Shared by the graph manual and the feature item so both say the same.
+export const POA_AGE_MONTHS_NOTE =
+  "poa_documents_allowed entries also take age_months, the months since issue a document is accepted " +
+  "(-1 for no limit, or 1-120), kept as sent: {\"ESP\":{\"UTILITY_BILL\":{\"enabled\":1,\"age_months\":3}}}; " +
+  "omitted, save sets 3 for UTILITY_BILL/BANK_STATEMENT and 12 for the rest. ";
 // index.ts compares a listed `graph` property with this very object, to carry the manual once per
 // list (the saving tool keeps it): every tool shares this one.
 export const WORKFLOW_GRAPH_SCHEMA = {
@@ -95,7 +102,9 @@ export const WORKFLOW_GRAPH_SCHEMA = {
     "Allow-list shorthands the MCP normalizes for you before saving: documents_allowed / poa_documents_allowed " +
     "accept a doc-type array ([\"PASSPORT\"] = passport-only, any country), doc NAMES " +
     "(PASSPORT/ID/DRIVER_LICENSE/RESIDENCE_PERMIT) as well as codes (P/ID/DL/RP), scalar flags, and an \"ALL\" " +
-    "country key — every form becomes the canonical {ISO3:{CODE:{enabled:1}}}. poa_languages_allowed accepts a " +
+    "country key — every form becomes the canonical {ISO3:{CODE:{enabled:1}}}. " +
+    POA_AGE_MONTHS_NOTE +
+    "poa_languages_allowed accepts a " +
     "language array ([\"es\"]) or a map ({\"es\":1}). Omit an allow-list to accept everything. " +
     // The KYC/KYB rule is a graph-level constraint, not a per-key one.
     "KYC vs KYB: a graph is EITHER a person (KYC) workflow OR a business (KYB) workflow — never both, and the choice follows WHO is verified (a company → KYB, a person → KYC). A graph using any KYB feature (KYB_REGISTRY/KYB_DOCUMENTS/KYB_KEY_PEOPLE) may only also use DOCUMENT_AI, AML, QUESTIONNAIRE, PHONE_VERIFICATION, EMAIL_VERIFICATION, IP_ANALYSIS, BANK_VERIFICATION; it must NOT include person/KYC-only features (OCR, LIVENESS, FACE_MATCH, NFC, PROOF_OF_ADDRESS, DATABASE_VALIDATION, AGE_ESTIMATION). Company paperwork (incorporation, ownership, source of funds, business address) belongs in KYB_DOCUMENTS or DOCUMENT_AI on the KYB graph — never rebuild it as a KYC workflow. To verify the people behind a company (UBOs, officers, shareholders), build a SEPARATE KYC workflow and reference it from the KYB_KEY_PEOPLE node config (kyb_ubo_verification_workflow / kyb_officer_verification_workflow / kyb_shareholder_verification_workflow). Mixing the two is rejected by validation. " +

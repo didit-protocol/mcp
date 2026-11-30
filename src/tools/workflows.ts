@@ -7,7 +7,7 @@ import {
   WORKFLOW_FEATURES,
   renderFeatureItemReference,
 } from "../feature-config-schema";
-import { WORKFLOW_GRAPH_SCHEMA } from "./shared-schema";
+import { POA_AGE_MONTHS_NOTE, WORKFLOW_GRAPH_SCHEMA } from "./shared-schema";
 import { createWorkflow, deleteWorkflow, getWorkflowVersion, listWorkflowVersions, updateWorkflow } from "./settings";
 import { searchWorkflows } from "./search";
 import {
@@ -41,7 +41,9 @@ const WORKFLOW_FEATURE_ITEM = {
         "poa_documents_allowed accept a plain doc-type array ([\"PASSPORT\"] = passport-only, any " +
         "country), doc NAMES (PASSPORT/ID/DRIVER_LICENSE/RESIDENCE_PERMIT) as well as codes " +
         "(P/ID/DL/RP), scalar flags, and an \"ALL\" country key - all of it becomes the canonical " +
-        "{ISO3:{CODE:{enabled:1}}}. poa_languages_allowed likewise accepts a language array " +
+        "{ISO3:{CODE:{enabled:1}}}. " +
+        POA_AGE_MONTHS_NOTE +
+        "poa_languages_allowed likewise accepts a language array " +
         "([\"es\"]) or a map ({\"es\":1}). Omit an allow-list to accept everything.",
     },
     label: { type: "string", description: "Optional internal node label" },

@@ -1,5 +1,5 @@
 {
-  "checksum": "sha256:f4679a656783580780911fe3212b9a45f34cabc14a3d3bb9413f07f9737fb652",
+  "checksum": "sha256:e66e171a827885ceb6a28c3f66f73c3774e3bdecde7c5626b0a4ec62392506ee",
   "features": {
     "AGE_ESTIMATION": {
       "description": "Configuration for Age Estimation feature.",
@@ -1926,7 +1926,7 @@
           "type": "string"
         },
         "face_match_not_computed_action": {
-          "description": "Verdict when no face-match score could be produced (missing portrait or selfie).",
+          "description": "Verdict when the face match could not be computed (FACE_MATCH_NOT_COMPUTED): no face in the reference portrait, no score from the primary comparison, or a similarity only the secondary comparison produced, above the review threshold. That secondary similarity is not calibrated to the face match thresholds, so it never approves on its own. A pair the primary comparison judged two different people is not this case: it is a low similarity (LOW_FACE_MATCH_SIMILARITY) at any threshold. Defaults to REVIEW.",
           "enum": [
             "DECLINE",
             "REVIEW"
@@ -4107,7 +4107,7 @@
           "type": "integer"
         },
         "document_selfie_portrait_match_not_computed_action": {
-          "description": "Verdict when is_document_selfie_portrait_match_enabled is on but the client scanning the document reported that it captured no front-camera image (front_camera_image_unavailable is true) and neither side of the document produced a selfie-to-portrait score, so the comparison never ran. Defaults to REVIEW: an absent comparison is not a passed one. Set DECLINE for an application that treats the missing mandatory check as a failed one. A missing frame alone never raises it: gallery uploads and the standalone ID verification API do not report the flag, so the risk does not apply to them.",
+          "description": "Verdict when document selfie matching is enabled and the primary comparison was inconclusive on either capture, with only a fallback score above the review threshold. Also applies when the client reports front_camera_image_unavailable and neither side produced a score. A missing frame alone does not trigger this action. Defaults to REVIEW and also accepts DECLINE.",
           "enum": [
             "DECLINE",
             "REVIEW"
@@ -4225,7 +4225,7 @@
           "type": "integer"
         },
         "image_capture_methods_allowed": {
-          "description": "Capture methods the end user may use for the document photo. Declared as a list of free strings, so the vocabulary is not in the field itself: CAMERA_SCAN (live capture) and UPLOAD (pick an existing file). An empty list falls back to the account default.",
+          "description": "Capture methods the end user may use for the document photo. Declared as a list of free strings, so the vocabulary is not in the field itself: CAMERA_SCAN (live capture) and UPLOAD (pick an existing file). A missing or empty list means CAMERA_SCAN only, except that a missing list on an account whose default excludes CAMERA_SCAN keeps that account default.",
           "example": [
             "CAMERA_SCAN"
           ],
@@ -4883,17 +4883,18 @@
           "type": "string"
         },
         "poa_documents_allowed": {
-          "description": "Which proof-of-address documents are accepted, per issuing country. Same shape as OCR's `documents_allowed`; omit to accept the full catalog.",
+          "description": "Which proof-of-address documents are accepted, per issuing country; omit to accept the full catalog. Document types: UTILITY_BILL, BANK_STATEMENT, GOVERNMENT_ISSUED_DOCUMENT, OTHER_POA_DOCUMENT. `age_months` is how many months after its issue date a document is still accepted: -1 for no limit, or 1 to 120. When it is omitted, the catalog default (3 for UTILITY_BILL and BANK_STATEMENT, 12 for the others) is filled in on save; any other value is rejected on an enabled entry and replaced by that default on a disabled one.",
           "example": {
             "ESP": {
               "UTILITY_BILL": {
+                "age_months": 3,
                 "enabled": 1
               }
             }
           },
           "nullable": true,
           "required": false,
-          "shape": "{\"<ISO3>\": {\"<DOC_CODE>\": {\"enabled\": 0|1, \"sides\"?: 1|2, \"subtypes\"?: [\"<SUBTYPE_CODE>\", ...]}}}",
+          "shape": "{\"<ISO3>\": {\"<POA_DOC_TYPE>\": {\"enabled\": 0|1, \"age_months\"?: -1|1..120}}}",
           "type": "json"
         },
         "poa_issue_date_not_detected_action": {
