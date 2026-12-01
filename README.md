@@ -64,11 +64,13 @@ A client that was given the address without the path, `https://mcp.didit.me`, re
 
 | Client | Install |
 |---|---|
-| **Claude** (web, Desktop) | [Add Didit to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Didit&connectorUrl=https://mcp.didit.me/mcp) |
+| **Claude** (web, Desktop) | [Add Didit from Claude's directory](https://claude.ai/directory/didit) |
 | **Claude Code** | `claude mcp add --transport http didit https://mcp.didit.me/mcp` |
 | **Cursor** | [Add Didit to Cursor](https://cursor.com/install-mcp?name=didit&config=eyJ1cmwiOiJodHRwczovL21jcC5kaWRpdC5tZS9tY3AifQ%3D%3D) |
 | **VS Code** (GitHub Copilot) | [Add Didit to VS Code](https://vscode.dev/redirect/mcp/install?name=didit&config=%7B%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.didit.me%2Fmcp%22%7D) |
 | **OpenAI Codex** | `codex mcp add didit --url https://mcp.didit.me/mcp` |
+
+Claude's directory listing connects to `https://mcp.didit.me/mcp/claude`: the full catalog without the Travel Rule write tools. For every tool, add a custom connector by hand instead (Settings → Connectors → Add custom connector) with `https://mcp.didit.me/mcp`.
 
 **Claude plugin:** `/plugin install didit --marketplace didit-protocol/skills` installs the Didit plugin (this server + 8 skills). Source: https://github.com/didit-protocol/skills/tree/main/plugins/didit
 
