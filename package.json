@@ -1,6 +1,6 @@
 {
   "name": "@didit-protocol/mcp-server",
-  "version": "5.1.91",
+  "version": "5.1.92",
   "description": "Didit MCP Server - AI agent integration for identity verification APIs",
   "main": "dist/index.js",
   "bin": {
@@ -19,6 +19,8 @@
     "dev:http": "ts-node src/http.ts",
     "schema:readme": "node scripts/update-readme-schema.mjs",
     "schema:check": "node scripts/update-readme-schema.mjs --check",
+    "skills:generate": "node scripts/generate-skills.mjs",
+    "skills:check": "node scripts/generate-skills.mjs --check",
     "catalog:export": "node scripts/export-tool-catalog.mjs"
   },
   "keywords": [
@@ -37,6 +39,7 @@
     "express": "^5.0.0",
     "jose": "^6.0.0",
     "on-headers": "^1.1.0",
+    "undici": "^7.30.2",
     "zod": "^4.3.6"
   },
   "devDependencies": {

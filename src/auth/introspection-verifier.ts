@@ -3,6 +3,7 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { InvalidTokenError, ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
 import { apiKeyAuthInfo, looksLikeApiKey } from "../api-key-connection";
+import { authFetch } from "../auth-fetch";
 import type { OrganizationAccess } from "../permissions";
 import { isAcceptedToken, unsupportedCredentialError } from "./accepted-credentials";
 import {
@@ -45,7 +46,7 @@ export class IntrospectionTokenVerifier implements OAuthTokenVerifier {
     let failure = "";
     for (let attempt = 1; attempt <= INTROSPECTION_ATTEMPTS; attempt++) {
       try {
-        const res = await fetch(MCP_OAUTH_INTROSPECT_URL, {
+        const res = await authFetch(MCP_OAUTH_INTROSPECT_URL, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: this.basic, [AGENT_HEADER]: AGENT_HEADER_VALUE },
           body: JSON.stringify(body),

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { authFetch } from "./auth-fetch";
 import { DiditError, isRoleRefusal, parseErrorBody, statusToCode, statusToHint, resolveFileSource, pathSegment } from "./security";
 import type { FileSource } from "./security";
 import type { ApiKeyScope } from "./api-key-connection";
@@ -63,6 +64,10 @@ export const MCP_OAUTH_INTROSPECT_URL =
   process.env.MCP_OAUTH_INTROSPECT_URL || "https://apx.didit.me/auth/v2/introspect/";
 // Optional: for single-org MCP deployments, the org to scope introspection to.
 export const MCP_DEFAULT_ORG = process.env.MCP_DEFAULT_ORG || "";
+// Optional mTLS to service-didit-auth (auth-fetch.ts): the X.509 client certificate and its private
+// key, both PEM. Only a deployment that sets both presents them; without them auth calls are plain HTTPS.
+export const AUTH_MTLS_CERT = process.env.AUTH_MTLS_CERT || "";
+export const AUTH_MTLS_KEY = process.env.AUTH_MTLS_KEY || "";
 
 // The client ids (token `aud`) of the first-party Didit console sessions this deployment serves
 // (auth/accepted-credentials.ts). The console's copilot relays the person's console token to this
@@ -404,7 +409,8 @@ export async function apiRequest(path: string, opts: ApiRequestOptions = {}): Pr
     init.body = JSON.stringify(json);
   }
 
-  const res = await fetch(url.toString(), init);
+  // service-didit-auth may require mTLS in a region (auth-fetch.ts); the verification API does not.
+  const res = await (baseUrl === DIDIT_AUTH_BASE_URL ? authFetch : fetch)(url.toString(), init);
 
   if (res.ok && opts.responseType) {
     const binary = BINARY_RESPONSES[opts.responseType];

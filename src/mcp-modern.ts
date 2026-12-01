@@ -39,6 +39,8 @@ const CACHEABLE = new Set([
   "resources/list",
   "resources/templates/list",
   "resources/read",
+  "skills/list",
+  "skills/get",
 ]);
 const CACHE_TTL_MS = 60_000;
 
@@ -128,6 +130,7 @@ function discoverResult(options: ModernOptions, authInfo?: AuthInfo): Record<str
       moneyTools: options.moneyTools === true,
       selection: options.selection,
       apiKey: Boolean(apiKeyScopeOf(authInfo)),
+      skills: options.skills,
     }),
   );
 
@@ -143,6 +146,8 @@ export interface ModernOptions {
   wakeshift?: WakeshiftHooks;
   /** The caller's current access to one organization, read per tool call (permissions.ts). */
   liveAccess?: LiveAccess;
+  /** False when the connection asked for no skills (`?skills=none`, skills.ts). */
+  skills?: boolean;
 }
 
 /** serverInfo on every result (SHOULD) + the mandatory CacheableResult fields. */
@@ -204,6 +209,7 @@ export async function handleModernRpc(
     apiKey: Boolean(apiKeyScopeOf(authInfo)),
     wakeshift: options.wakeshift,
     liveAccess: options.liveAccess,
+    skills: options.skills,
   });
 
   await server.connect(serverSide);

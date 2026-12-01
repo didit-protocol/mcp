@@ -8,6 +8,7 @@ import {
   MODERN_VERSION,
   SUPPORTED_VERSIONS,
 } from "../dist/mcp-modern.js";
+import { SKILL_SOURCES } from "../dist/skills-content.js";
 
 const META = "io.modelcontextprotocol/";
 
@@ -75,7 +76,17 @@ test("server/discover: advertises versions, capabilities and identity", async ()
   assert.equal(reply.id, 7);
   assert.deepEqual(reply.result.supportedVersions, SUPPORTED_VERSIONS);
   assert.equal(reply.result.supportedVersions[0], MODERN_VERSION);
-  assert.deepEqual(reply.result.capabilities, { tools: {}, prompts: {} });
+  // `resources` and the skills extension come with the Didit skills (skills.ts), which the public
+  // build does not carry.
+  const { resources, extensions, ...capabilities } = reply.result.capabilities;
+  assert.deepEqual(capabilities, { tools: {}, prompts: {} });
+  if (SKILL_SOURCES.length > 0) {
+    assert.deepEqual(resources, {});
+    assert.deepEqual(extensions, { "io.modelcontextprotocol/skills": {} });
+  } else {
+    assert.equal(resources, undefined);
+    assert.equal(extensions, undefined);
+  }
   // With the handshake gone, server/discover is where a modern client reads the instructions.
   assert.match(reply.result.instructions, /didit_context_get/);
   assert.equal(typeof reply.result.ttlMs, "number");

@@ -17,6 +17,7 @@ import { noteRefusalReason, noteRequestCredentials, watchHostedRequest } from ".
 import { answerFormatFor, isBrowserNavigation, namesMcpMediaType } from "./accept";
 import { defaultToolsets, selectionFromRequest } from "./toolsets";
 import { modernGate, isModernRequest, handleModernRpc } from "./mcp-modern";
+import { skillsWanted } from "./skills";
 import { mountDomainChallenge, mountProfileEndpoints, mountWidgetFonts, profileEndpointPaths, type CatalogProfile } from "./chatgpt-app";
 import { mountInvestigatorAgentEndpoint } from "./investigator-agent";
 import { DiditTokenVerifier } from "./auth/verifier";
@@ -234,7 +235,7 @@ export async function createHttpApp(): Promise<express.Express> {
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Authorization, Content-Type, mcp-protocol-version, mcp-session-id, mcp-method, mcp-name, last-event-id, x-mcp-toolsets, x-mcp-readonly, x-api-key",
+      "Authorization, Content-Type, mcp-protocol-version, mcp-session-id, mcp-method, mcp-name, last-event-id, x-mcp-toolsets, x-mcp-readonly, x-mcp-skills, x-api-key",
     );
     res.setHeader("Access-Control-Expose-Headers", "mcp-session-id, WWW-Authenticate");
     res.setHeader("Access-Control-Max-Age", "86400");
@@ -413,6 +414,8 @@ export async function createHttpApp(): Promise<express.Express> {
       // on the server URL, or the X-MCP-Toolsets / X-MCP-Readonly headers. Read from the request on
       // every call, because the server is stateless: there is no session to remember it in.
       const selection = selectionFromRequest(req.query, req.headers, defaultToolsets());
+      // `?skills=none` / X-MCP-Skills: none: no Didit skills on this connection (skills.ts).
+      const skills = skillsWanted(req.query, req.headers);
 
       if (gateError) {
         res.status(400).json({ jsonrpc: "2.0", error: gateError, id: rpc.id ?? null });
@@ -426,6 +429,7 @@ export async function createHttpApp(): Promise<express.Express> {
             selection,
             wakeshift: await wakeshiftFor?.(req.auth),
             liveAccess,
+            skills,
           });
           if (reply) res.json(reply);
           else res.status(202).end();
@@ -451,6 +455,7 @@ export async function createHttpApp(): Promise<express.Express> {
         apiKey: Boolean(apiKeyScopeOf(req.auth)),
         wakeshift: await wakeshiftFor?.(req.auth),
         liveAccess,
+        skills,
       });
       // Answer in the shape the caller named (accept.ts): an event stream when it named one,
       // which is the stream every current client gets, JSON when it only accepts JSON — a format the

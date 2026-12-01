@@ -283,6 +283,15 @@ How it behaves:
 The server also sends **instructions** on connect (where to start, how organization and application ids resolve, what this connection loaded) and offers **prompts** (`integrate_didit`, `review_queue`, `explain_session`, `build_workflow`, `verification_report`).
 `didit_docs_search` searches the live documentation at docs.didit.me, so questions about how Didit works are answered from the current pages; set `DIDIT_DOCS_MCP_URL` to an empty string to switch it off.
 
+### Skills over MCP
+
+The hosted server also serves Didit's skills (connect, verify people and businesses, review queue and cases, run checks, reports and billing, workspace admin, Authentication, transaction monitoring) through the MCP Skills extension (`io.modelcontextprotocol/skills`). Clients that support it, such as Claude Code, offer them as `didit:<skill>` and load one only when it is needed; nothing is installed separately. Clients without the extension see no difference.
+
+- **Instructions, not permissions.** A skill only tells the model how to use the tools. Every tool call is checked exactly as before: the OAuth scopes the person approved, their role in the organization, and `confirm: true` on destructive tools.
+- **Each endpoint serves only skills it can carry out.** A skill is served only when the endpoint offers every tool it names, so `read_only=true` and the Claude directory endpoint serve fewer. `/mcp/chatgpt` serves none.
+- **Already have Didit's skills installed?** Add `?skills=none` to the server URL (or send `X-MCP-Skills: none`) to turn the server's skills off, so each skill appears once.
+- The skills are generated from [didit-protocol/skills](https://github.com/didit-protocol/skills) at a pinned commit (`npm run skills:generate`; CI runs `npm run skills:check`).
+
 ## Tools
 
 160+ tools, grouped by toolset. The full catalogue with read/write/destructive markers is in [`docs/TOOLS.md`](docs/TOOLS.md) and at [docs.didit.me](https://docs.didit.me/integration/mcp/tools). Highlights:

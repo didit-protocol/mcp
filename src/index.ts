@@ -142,6 +142,7 @@ import {
 } from "./tools/discovery";
 import { DOCS_SEARCH_TOOL, docsMcpUrl, docsSearchToolDef, searchDocs } from "./tools/docs";
 import { getPrompt, listPrompts, serverInstructions } from "./guidance";
+import { SKILLS_EXTENSION, readSkillFile, registerSkillHandlers, servedSkills } from "./skills";
 
 
 // Tool names are domain-first (`didit_<domain>_<action>`). The name prefix decides both the
@@ -556,7 +557,7 @@ function shareRuleContract(tools: CatalogTool[]): CatalogTool[] {
 
 /** What a server announces about itself, kept so the modern dispatch can answer server/discover. */
 export interface ServerDescriptor {
-  capabilities: { tools: {}; prompts?: {}; resources?: {} };
+  capabilities: { tools: {}; prompts?: {}; resources?: {}; extensions?: Record<string, object> };
   instructions?: string;
 }
 const serverDescriptors = new WeakMap<Server, ServerDescriptor>();
@@ -606,6 +607,11 @@ export function createServer(
      * JWKS-verified token has no live membership to ask about.
      */
     liveAccess?: LiveAccess;
+    /**
+     * Serve the Didit skills (skills.ts) when the endpoint has any. Default true; false when the
+     * connection asked for `?skills=none` (the Didit plugin, which ships the same skills itself).
+     */
+    skills?: boolean;
   } = {},
 ): Server {
   const hosted = options.hosted === true;
@@ -1234,8 +1240,39 @@ export function createServer(
   // The instructions describe the catalog of an ordinary (non-staff) caller: they are fixed
   // when the server is built, before any request is seen.
   const servesWidgets = profileServesWidgets(profile);
+  // Skills over MCP (skills.ts): only a skill whose every tool this endpoint offers. The catalog
+  // is the one a signed-in person gets on this endpoint and connection, before their role and
+  // scopes narrow it: the skills are the same for every caller, and a skill already says which
+  // scope or role a tool needs. Unlisted tools count, since the discovery tools reach them.
+  const discoveryNames = [TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL_READ, ...(selection.readOnly ? [] : [TOOL_CALL_WRITE])];
+  const skills =
+    lean && options.skills !== false
+      ? servedSkills(profile, {
+          known: new Set([...toolDefinitions().map((tool) => tool.name), TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL_READ, TOOL_CALL_WRITE, DOCS_SEARCH_TOOL]),
+          offered: new Set([
+            ...applyCatalogProfile(
+              toolDefinitions().filter(
+                (tool) =>
+                  !isPrivilegedToolName(tool.name) &&
+                  !(hosted && HOSTED_APP_EXCLUDED_TOOLS.has(tool.name) && !(moneyTools && tool.name === MONEY_TOOL)) &&
+                  !(describesApiKey ? PERSON_ONLY_TOOLS : KEY_ONLY_TOOLS).has(tool.name) &&
+                  (!selection.readOnly || readOnlyTool(tool.name)),
+              ),
+              profile,
+              readOnlyTool,
+            ).map((tool) => tool.name),
+            ...discoveryNames,
+          ]),
+          localOnly: hosted ? new Set([...HOSTED_APP_EXCLUDED_TOOLS].filter((name) => !ACCOUNT_BOOTSTRAP_TOOLS.has(name))) : new Set(),
+        })
+      : [];
   const capabilities: ServerDescriptor["capabilities"] = lean
-    ? { tools: {}, prompts: {} }
+    ? {
+        tools: {},
+        prompts: {},
+        ...(skills.length > 0 || servesWidgets ? { resources: {} } : {}),
+        ...(skills.length > 0 ? { extensions: { [SKILLS_EXTENSION]: {} } } : {}),
+      }
     : servesWidgets
       ? { tools: {}, resources: {} }
       : { tools: {} };
@@ -1264,13 +1301,20 @@ export function createServer(
   );
   serverDescriptors.set(server, { capabilities, ...(instructions ? { instructions } : {}) });
 
-  if (servesWidgets) {
-    // The UI templates (`ui://` resources) the tools reference. Static, identical for every
-    // caller, and behind the same Bearer gate as the rest of the endpoint (http.ts).
-    server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: listWidgetResources() }));
+  if (servesWidgets || skills.length > 0) {
+    // The UI templates (`ui://` resources) the tools reference, and the skill files (`skill://`,
+    // read on demand, never listed: a skill is found through skills/list). Static, identical for
+    // every caller, and behind the same Bearer gate as the rest of the endpoint (http.ts).
+    server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: servesWidgets ? listWidgetResources() : [] }));
     server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
-    server.setRequestHandler(ReadResourceRequestSchema, async (request) => readWidgetResource(request.params.uri));
+    server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+      const skillFile = readSkillFile(skills, request.params.uri);
+      if (skillFile) return skillFile as never;
+      if (servesWidgets) return readWidgetResource(request.params.uri);
+      throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${request.params.uri}`);
+    });
   }
+  if (skills.length > 0) registerSkillHandlers(server, skills);
 
   if (lean) {
     // Starting points a person picks from the client's prompt menu (guidance.ts). Static and
