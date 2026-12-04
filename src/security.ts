@@ -1,7 +1,7 @@
 // Ported verbatim from the audited mcp-server-v2-public hardening core (config.ts).
 // Surface-agnostic security/correctness helpers: structured errors, DRF error parsing,
 // sanitization, secret redaction, path-segment + SSRF + file-upload guards.
-import { openSync, readSync, closeSync, lstatSync, statSync, readFileSync } from "fs";
+import { openSync, readSync, closeSync, lstatSync, statSync, readFileSync, realpathSync } from "fs";
 import { basename, extname, isAbsolute } from "path";
 
 export interface DiditErrorShape {
@@ -246,16 +246,11 @@ export function validateLocalFile(filePath: unknown, field = "image_path"): stri
       hint: "Provide an absolute path (starting with '/'), not a relative one.",
     });
   }
-  const lower = filePath.toLowerCase();
-  for (const bad of RESTRICTED_PATH_PREFIXES) {
-    if (lower === bad.slice(0, -1) || lower.startsWith(bad)) {
-      throw new DiditError({
-        code: "bad_request",
-        message: `${field} points to a restricted system path.`,
-        field,
-      });
-    }
-  }
+  // The restricted-prefix test runs on the RAW path first (cheap reject, no disk access), then on
+  // the canonical path: realpath collapses `//`, resolves `..` and follows every symlinked
+  // directory (e.g. /proc/self/root), so `//proc/...`, `/app/../proc/...` or a path through a
+  // symlinked directory cannot slip past a plain prefix test. The canonical path is what is read.
+  assertNotRestricted(filePath, field);
   const name = basename(filePath);
   // Dotfiles (e.g. `.env`, `.npmrc`) are never uploadable images.
   if (name.startsWith(".") && !ALLOWED_UPLOAD_EXTENSIONS.has(extname(name).toLowerCase())) {
@@ -281,6 +276,18 @@ export function validateLocalFile(filePath: unknown, field = "image_path"): stri
       hint: "Allowed extensions: png, jpg, jpeg, webp, gif, bmp, ico, pdf.",
     });
   }
+  let canonical: string;
+  try {
+    canonical = realpathSync(filePath);
+  } catch {
+    throw new DiditError({
+      code: "bad_request",
+      message: `${field}: file not found or not readable.`,
+      field,
+      hint: "Provide an absolute path to a readable image/PDF file.",
+    });
+  }
+  assertNotRestricted(canonical, field);
   let st;
   try {
     // lstat (NOT stat) so a symlink is detected rather than followed.
@@ -311,7 +318,7 @@ export function validateLocalFile(filePath: unknown, field = "image_path"): stri
   }
   // Content sniff LAST (after the cheap rejects) but BEFORE any full read by the
   // caller: the magic bytes must match a recognised image/PDF format.
-  const sniffed = sniffFileType(filePath);
+  const sniffed = sniffFileType(canonical);
   if (!sniffed) {
     throw new DiditError({
       code: "bad_request",
@@ -320,7 +327,57 @@ export function validateLocalFile(filePath: unknown, field = "image_path"): stri
       hint: "Upload a real png/jpg/jpeg/webp/gif/bmp/ico image or a PDF.",
     });
   }
-  return filePath;
+  return canonical;
+}
+
+function assertNotRestricted(path: string, field: string): void {
+  // Collapse repeated slashes so `//proc/...` is judged as `/proc/...` even before realpath.
+  const lower = path.toLowerCase().replace(/\/{2,}/g, "/");
+  for (const bad of RESTRICTED_PATH_PREFIXES) {
+    if (lower === bad.slice(0, -1) || lower.startsWith(bad)) {
+      throw new DiditError({
+        code: "bad_request",
+        message: `${field} points to a restricted system path.`,
+        field,
+      });
+    }
+  }
+}
+
+// ── Local file reads on the hosted server ─────────────────────────────────────
+
+/**
+ * A `*_path` input names a file on the machine running the MCP server. That is the caller's
+ * own machine only for a local stdio install; on the hosted server it is Didit's server, so
+ * a hosted call must never read one. Two independent switches refuse it:
+ * - the hosted HTTP entrypoint turns local reads off for the whole process
+ *   (refuseLocalFileReads), so no code path on the hosted server can reach the disk;
+ * - every hosted tool call is marked in its request context (config.ts registers the probe),
+ *   so a hosted call is refused even where the process switch is not set (tests, embedders).
+ */
+let localFileReadsRefused = false;
+let hostedCallProbe: () => boolean = () => false;
+
+/** Refuse every `*_path` input in this process (the hosted server calls this at startup). */
+export function refuseLocalFileReads(): void {
+  localFileReadsRefused = true;
+}
+
+/** Register how to tell that the current tool call came through the hosted server. */
+export function setHostedCallProbe(probe: () => boolean): void {
+  hostedCallProbe = probe;
+}
+
+function assertLocalFileReadsAllowed(fieldBase: string): void {
+  if (!localFileReadsRefused && !hostedCallProbe()) return;
+  throw new DiditError({
+    code: "bad_request",
+    message: `${fieldBase}_path is not accepted by the hosted MCP server: send the file as ${fieldBase}_base64.`,
+    field: `${fieldBase}_path`,
+    hint:
+      `${fieldBase}_path names a file on the machine running the MCP server, which is only your machine for a ` +
+      `local (stdio) install. On the hosted server send the file content as ${fieldBase}_base64 (base64 or a data: URL).`,
+  });
 }
 
 // ── Base64 upload safety (hosted transport) ───────────────────────────────────
@@ -425,6 +482,7 @@ export function resolveFileSource(
     requireFileSource(source, fieldBase);
   }
   if (path) {
+    assertLocalFileReadsAllowed(fieldBase);
     const safePath = validateLocalFile(path, `${fieldBase}_path`);
     return { buffer: readFileSync(safePath), filename: basename(safePath) };
   }

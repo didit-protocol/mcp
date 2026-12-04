@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { authFetch } from "./auth-fetch";
-import { DiditError, isRoleRefusal, parseErrorBody, statusToCode, statusToHint, resolveFileSource, pathSegment } from "./security";
+import { DiditError, isRoleRefusal, parseErrorBody, statusToCode, statusToHint, resolveFileSource, pathSegment, setHostedCallProbe } from "./security";
 import type { FileSource } from "./security";
 import type { ApiKeyScope } from "./api-key-connection";
 import type { LiveAccessReader } from "./live-access";
@@ -166,6 +166,9 @@ export interface RequestCredentials {
   applicationId?: string;
   /** Tool being dispatched — sent as User-Agent so the backend audit log attributes the request. */
   toolName?: string;
+  /** The call came through the hosted server: it never reads a `*_path` input from this machine's
+   *  disk (security.ts). */
+  hosted?: boolean;
   /** The X-Didit-Actor-Via the MCP request carried: "copilot" from the console assistant, "mcp" for
    *  any other value, undefined when the request had none. Forwarded as-is on every backend call
    *  (apiRequest); nothing is sent when it is undefined. */
@@ -197,6 +200,7 @@ export interface ScopeChoice {
   mode?: string;
 }
 export const requestContext = new AsyncLocalStorage<RequestCredentials>();
+setHostedCallProbe(() => requestContext.getStore()?.hosted === true);
 
 /**
  * Org/app context for the console (management) endpoints.

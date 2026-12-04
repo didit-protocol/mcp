@@ -11,6 +11,7 @@ import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middlew
 import type { OAuthMetadata } from "@modelcontextprotocol/sdk/shared/auth.js";
 
 import { createServer } from "./index";
+import { refuseLocalFileReads } from "./security";
 import { compressResponses } from "./compress";
 import { apiKeyScopeOf } from "./api-key-connection";
 import { noteRefusalReason, noteRequestCredentials, watchHostedRequest } from "./auth/refusal-log";
@@ -556,6 +557,9 @@ export async function createHttpApp(): Promise<express.Express> {
 }
 
 async function main(): Promise<void> {
+  // A `*_path` tool input names a file on THIS machine: on the hosted server that is Didit's own
+  // server, never the caller's, so the hosted process reads none.
+  refuseLocalFileReads();
   // Before anything answers: /healthz and the MCP handshake both state the version. One quick read
   // here; when it fails, the reads go on in the background, so a slow task metadata endpoint never
   // holds the health check, and the release is stated from the moment it is known.

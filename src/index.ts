@@ -1446,6 +1446,7 @@ export function createServer(
             organizationId: keyScope.organizationId,
             applicationId: keyScope.applicationId,
             toolName,
+            hosted,
             actorVia: actorViaFromHeaders(extra?.requestInfo?.headers),
           }
         : {
@@ -1460,6 +1461,7 @@ export function createServer(
           undefined,
         applicationId: argApp || process.env.MCP_DEFAULT_APP || undefined,
         toolName,
+        hosted,
         acceptedPermissions: acceptedPermissions(wakeshift?.permissionAs(toolName) ?? toolName),
         liveAccess: liveAccessReader,
         actorVia: actorViaFromHeaders(extra?.requestInfo?.headers),
