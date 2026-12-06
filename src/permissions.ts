@@ -170,7 +170,20 @@ export interface OrganizationAccess {
    *  prerequisite of every privileged endpoint. Absent when the answer is not about a privileged
    *  account or does not state it, which is neither on nor off. */
   privilegedTwoFactor?: boolean;
+  /** Where the role above comes from, in the auth service's own words (`org_role_source`):
+   *  `membership` for a member of the organization, ROLE_FROM_PRIVILEGED_ORGANIZATION_ACCESS for a
+   *  privileged account that is NOT a member. `null` when the answer names no role. Absent when the
+   *  auth service does not state it (a release from before it did), which says nothing either way. */
+  roleSource?: string | null;
 }
+
+/**
+ * `org_role_source` of a privileged account that is not a member of the organization: the role, the
+ * permissions and the applications of the answer are the ones its own role gives it there
+ * (service-didit-auth `OrgRoleSourceChoices.STAFF_ORG_ACCESS`). Compared exactly, so any other value,
+ * one this server does not know included, is never read as that.
+ */
+export const ROLE_FROM_PRIVILEGED_ORGANIZATION_ACCESS = "staff_org_access";
 
 /** Reads that access for one (token, organization) pair, fresh: never from a cache. */
 export type LiveAccess = (token: string, organizationId: string) => Promise<OrganizationAccess | null>;

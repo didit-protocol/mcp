@@ -114,6 +114,7 @@ import {
   isAuthenticationSetup,
   setupCredentialRefusal,
   missingPermissionError,
+  ROLE_FROM_PRIVILEGED_ORGANIZATION_ACCESS,
   tokenPermissions,
   type LiveAccess,
   type OrganizationAccess,
@@ -1707,36 +1708,32 @@ export function createServer(
   }
 
   // The applications a privileged caller may open in an organization they are NOT a member of, for
-  // the two application tools, once the membership routes have refused them. Those routes answer for
-  // the caller's own organizations only, on purpose, while a privileged caller works in customer
-  // organizations with the organization role its own role gives it there. It then had no way to
-  // learn the application id the organization tools ask for.
+  // the two application tools. The membership routes behind those tools answer for the caller's own
+  // organizations only, on purpose, while a privileged caller works in customer organizations with
+  // the organization role its own role gives it there. It then had no way to learn the application
+  // id the organization tools ask for.
   //
   // Every condition is the auth service's own answer for THIS call; nothing here is remembered.
   //
-  // - The membership view itself said the grant has no membership in the organization: a 404 that
-  //   carries its own words (NOT_A_MEMBER_OF_ORGANIZATION), read from its records at the moment of
-  //   the call. Any other 404 never reached that view and stands. Every 403 stands too: a member
-  //   whose role the route refuses on purpose, a suspended member, a grant without the management
-  //   scope. Being privileged as well never turns one of those into a list.
   // - The live access answer for the same organization names a role, the applications that role
-  //   opens, and the permission the tool needs (the membership route checks its own; once it has
-  //   refused, this is the check). The list is that answer's, so it can never name an application
-  //   the caller's role does not open.
+  //   opens, and the permission the tool needs (the membership route checks its own; this is the
+  //   check when that route is not the one answering). The list is that answer's, so it can never
+  //   name an application the caller's role does not open.
   // - The same answer says the caller is a privileged account with two-factor authentication on,
   //   the prerequisite of every privileged endpoint.
+  // - The auth service says the caller is not a member of the organization. Which of its two ways
+  //   of saying so counts is decided by the two functions below.
   //
   // Without a live access answer there is none of this (JWKS mode, MCP_PERMISSION_MODE=off, stdio,
-  // where the call may also carry another account's token): the refusal stands.
-  const applicationsOpenToPrivilegedCaller = (refusal: unknown, permission: "list:applications" | "read:applications"): string[] => {
+  // where the call may also carry another account's token).
+  const openToPrivilegedCaller = (
+    permission: "list:applications" | "read:applications",
+  ): { applications: string[]; roleSource: string | null | undefined } | undefined => {
     const access = openOrganization?.access;
     const organizationId = argOrg?.toLowerCase();
-    const said = toSafeErrorShape(refusal);
     if (
       !hosted ||
       !organizationId ||
-      said.status !== 404 ||
-      said.message !== NOT_A_MEMBER_OF_ORGANIZATION ||
       !isPrivilegedCaller(authInfo, { hosted }) ||
       openOrganization?.organizationId.toLowerCase() !== organizationId ||
       !access?.role ||
@@ -1744,10 +1741,49 @@ export function createServer(
       access.privilegedTwoFactor !== true ||
       !(access.permissions ?? []).includes(permission)
     ) {
+      return undefined;
+    }
+
+    return { applications: access.accessibleApplications, roleSource: access.roleSource };
+  };
+  // The live answer itself says the role is the one the caller's own role gives it in an organization
+  // it is not a member of (permissions.ts ROLE_FROM_PRIVILEGED_ORGANIZATION_ACCESS). That is the auth
+  // service's decision on membership, taken in the same answer as the role and the applications, so
+  // the membership routes are not asked about THIS organization.
+  //
+  // They used to be asked for their refusal, and that made the answer depend on a route that says
+  // nothing about this organization: it refuses every member who is not an Owner or an Admin, the
+  // organization map asks it for each of the caller's organizations (orgapp.ts), and after ten
+  // refusals in one minute the auth service answers the whole route 429 until the minute ends. A
+  // privileged caller with a few limited memberships then got `rate_limited` in every customer
+  // organization (production, 6 Dec 2026).
+  //
+  // The organization map is still built for such a call when it is not cached (ensureScopeDefaults),
+  // and still asks that route about each of the caller's OWN organizations. Those requests can
+  // still be refused or throttled; they no longer decide this answer.
+  const applicationsOfPrivilegedAccess = (permission: "list:applications" | "read:applications"): string[] | undefined => {
+    const open = openToPrivilegedCaller(permission);
+
+    return open?.roleSource === ROLE_FROM_PRIVILEGED_ORGANIZATION_ACCESS ? open.applications : undefined;
+  };
+  // An answer that does NOT state where its role comes from (an auth service from before it did): the
+  // only proof left that the caller is not a member is the membership view's own refusal, a 404 that
+  // carries its words (NOT_A_MEMBER_OF_ORGANIZATION), read from its records at the moment of the
+  // call. Any other 404 never reached that view and stands. Every 403 stands too: a member whose
+  // role the route refuses on purpose, a suspended member, a grant without the management scope.
+  // Being privileged as well never turns one of those into a list.
+  //
+  // An answer that states a source is never second-guessed through this refusal: a role it says
+  // comes from a membership is that membership's, whatever the route says a moment later, and a
+  // source this server does not know opens nothing.
+  const applicationsOpenToPrivilegedCaller = (refusal: unknown, permission: "list:applications" | "read:applications"): string[] => {
+    const open = openToPrivilegedCaller(permission);
+    const said = toSafeErrorShape(refusal);
+    if (!open || open.roleSource !== undefined || said.status !== 404 || said.message !== NOT_A_MEMBER_OF_ORGANIZATION) {
       throw refusal;
     }
 
-    return access.accessibleApplications;
+    return open.applications;
   };
   // One listed application: its id from the live answer, and the name and mode the privileged
   // organization read knows for that id, nothing else (privileged-tools.ts).
@@ -1755,6 +1791,30 @@ export function createServer(
     uuid,
     ...names?.get(uuid.toLowerCase()),
   });
+  // The list a privileged caller is answered with, in the membership route's own shape.
+  const privilegedApplicationList = async (open: string[]) => {
+    // An organization with no applications has no names to read: the answer is complete without
+    // the other service, whatever its state.
+    const names = open.length > 0 ? await privilegedApplicationNames(argOrg as string) : undefined;
+    const applications = open.map((uuid) => namedApplication(uuid, names));
+
+    return {
+      count: applications.length,
+      next: null,
+      previous: null,
+      results: applications,
+      ...(applications.some((app) => !app.name) ? { note: UNNAMED_APPLICATION_NOTE } : {}),
+    };
+  };
+  // The one application the call names, when it is among those open to the caller.
+  const privilegedApplication = async (open: string[]) => {
+    const wanted = String(argApp ?? "").toLowerCase();
+    const uuid = open.find((id) => id.toLowerCase() === wanted);
+    if (!uuid) return undefined;
+    const application = namedApplication(uuid, await privilegedApplicationNames(argOrg as string));
+
+    return application.name ? application : { ...application, note: UNNAMED_APPLICATION_NOTE };
+  };
 
   try {
     // The caller's organization role lacks the permission the backend would demand for
@@ -1823,35 +1883,34 @@ export function createServer(
       case "didit_org_list":
         result = keyScope ? apiKeyOrganizations(keyScope) : await auth.listOrganizations(stdioAccessTokenArg(args));
         break;
-      case "didit_org_list_applications":
+      case "didit_org_list_applications": {
+        const stated = keyScope ? undefined : applicationsOfPrivilegedAccess("list:applications");
         result = keyScope
           ? [apiKeyApplication(keyScope)]
-          : await auth.listApplications(argOrg as string, stdioAccessTokenArg(args)).catch(async (refusal) => {
-              const open = applicationsOpenToPrivilegedCaller(refusal, "list:applications");
-              // An organization with no applications has no names to read: the answer is complete
-              // without the other service, whatever its state.
-              const names = open.length > 0 ? await privilegedApplicationNames(argOrg as string) : undefined;
-              const applications = open.map((uuid) => namedApplication(uuid, names));
-              return {
-                count: applications.length,
-                next: null,
-                previous: null,
-                results: applications,
-                ...(applications.some((app) => !app.name) ? { note: UNNAMED_APPLICATION_NOTE } : {}),
-              };
-            });
+          : stated
+            ? await privilegedApplicationList(stated)
+            : await auth
+                .listApplications(argOrg as string, stdioAccessTokenArg(args))
+                .catch(async (refusal) => privilegedApplicationList(applicationsOpenToPrivilegedCaller(refusal, "list:applications")));
         break;
-      case "didit_org_get_application":
+      }
+      case "didit_org_get_application": {
+        // An application the live answer does not open never gets this far: the live check above
+        // has already refused it with the access error (permissions.ts currentAccessRefusal), for a
+        // privileged caller as for a member. So with a stated access `open` is the application, and
+        // the membership route below is the path of every other caller.
+        const stated = keyScope ? undefined : applicationsOfPrivilegedAccess("read:applications");
+        const open = stated ? await privilegedApplication(stated) : undefined;
         result = keyScope
           ? apiKeyApplication(keyScope)
-          : await auth.getApplication(argOrg as string, argApp as string, stdioAccessTokenArg(args)).catch(async (refusal) => {
-              const wanted = String(argApp ?? "").toLowerCase();
-              const uuid = applicationsOpenToPrivilegedCaller(refusal, "read:applications").find((id) => id.toLowerCase() === wanted);
-              if (!uuid) throw refusal;
-              const application = namedApplication(uuid, await privilegedApplicationNames(argOrg as string));
-              return application.name ? application : { ...application, note: UNNAMED_APPLICATION_NOTE };
-            });
+          : (open ??
+            (await auth.getApplication(argOrg as string, argApp as string, stdioAccessTokenArg(args)).catch(async (refusal) => {
+              const application = await privilegedApplication(applicationsOpenToPrivilegedCaller(refusal, "read:applications"));
+              if (!application) throw refusal;
+              return application;
+            })));
         break;
+      }
       case "didit_org_reveal_application_api_key":
         result = await auth.revealApplicationApiKey(argOrg, argApp, args?.confirm, stdioAccessTokenArg(args));
         break;

@@ -93,3 +93,30 @@ test("the per-call answer reads org_permissions as an array or a space-delimited
   answer(undefined);
   assert.equal((await verifier.organizationAccess(TOKEN, "org-1")).permissions, undefined);
 });
+
+// Where the organization role comes from is the auth service's to say (`org_role_source`). The
+// server reads its word as it is and never fills one in: an answer that does not state it stays
+// "not stated", which is what keeps the older proof (the membership route's refusal) in use.
+test("the per-call answer reads where the organization role comes from, and never fills it in", async () => {
+  const verifier = new IntrospectionTokenVerifier();
+  const answer = (extra) =>
+    auth([json({ active: true, org_role: "Reader", org_permissions: [], accessible_applications: [], ...extra })]);
+
+  answer({ org_role_source: "staff_org_access" });
+  assert.equal((await verifier.organizationAccess(TOKEN, "org-1")).roleSource, "staff_org_access");
+
+  answer({ org_role_source: "membership" });
+  assert.equal((await verifier.organizationAccess(TOKEN, "org-1")).roleSource, "membership");
+
+  // Said, and empty: the answer names no role, so there is nothing it comes from.
+  answer({ org_role: null, org_role_source: null });
+  assert.equal((await verifier.organizationAccess(TOKEN, "org-1")).roleSource, null);
+
+  // Anything that is not a word is not a source.
+  answer({ org_role_source: true });
+  assert.equal((await verifier.organizationAccess(TOKEN, "org-1")).roleSource, null);
+
+  // Not stated at all (an auth service from before it did).
+  answer({});
+  assert.equal("roleSource" in (await verifier.organizationAccess(TOKEN, "org-1")), false);
+});

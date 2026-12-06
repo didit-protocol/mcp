@@ -165,6 +165,11 @@ export class IntrospectionTokenVerifier implements OAuthTokenVerifier {
         ? data.accessible_applications.filter((v): v is string => typeof v === "string")
         : undefined,
       ...(data.is_staff === true && typeof data.has_2fa_enabled === "boolean" ? { privilegedTwoFactor: data.has_2fa_enabled } : {}),
+      // Where the role comes from, when the service states it: its own word, null next to a null
+      // role, and nothing from a release that does not state it yet (permissions.ts `roleSource`).
+      ...("org_role_source" in data
+        ? { roleSource: typeof data.org_role_source === "string" && data.org_role_source ? data.org_role_source : null }
+        : {}),
     };
   }
 }
