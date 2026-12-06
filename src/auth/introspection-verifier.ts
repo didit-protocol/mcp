@@ -6,6 +6,7 @@ import { apiKeyAuthInfo, looksLikeApiKey } from "../api-key-connection";
 import { authFetch } from "../auth-fetch";
 import type { OrganizationAccess } from "../permissions";
 import { isAcceptedToken, unsupportedCredentialError } from "./accepted-credentials";
+import { privilegedRole } from "./privileged-role";
 import {
   MCP_OAUTH_INTROSPECT_URL,
   MCP_OAUTH_CLIENT_ID,
@@ -124,6 +125,7 @@ export class IntrospectionTokenVerifier implements OAuthTokenVerifier {
         // It only controls which tools the connected user can see / call (none in the OSS build).
         is_privileged: data.is_staff === true,
         has_2fa_enabled: data.has_2fa_enabled === true,
+        ...privilegedRole(data),
       },
     };
   }
@@ -162,6 +164,7 @@ export class IntrospectionTokenVerifier implements OAuthTokenVerifier {
       accessibleApplications: Array.isArray(data.accessible_applications)
         ? data.accessible_applications.filter((v): v is string => typeof v === "string")
         : undefined,
+      ...(data.is_staff === true && typeof data.has_2fa_enabled === "boolean" ? { privilegedTwoFactor: data.has_2fa_enabled } : {}),
     };
   }
 }

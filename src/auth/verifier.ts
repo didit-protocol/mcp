@@ -4,6 +4,7 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { InvalidTokenError, OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
 import { isAcceptedToken, unsupportedCredentialError } from "./accepted-credentials";
+import { privilegedRole } from "./privileged-role";
 import {
   DIDIT_AUTH_ISSUER,
   DIDIT_JWKS_URL,
@@ -71,6 +72,7 @@ export class DiditTokenVerifier implements OAuthTokenVerifier {
         identifier: payload.identifier,
         is_privileged: payload.is_staff === true,
         has_2fa_enabled: payload.has_2fa_enabled === true,
+        ...privilegedRole(payload),
       },
     };
   }

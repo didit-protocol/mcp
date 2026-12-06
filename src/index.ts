@@ -52,6 +52,9 @@ import {
   PRIVILEGED_READ_TOOLS,
   isPrivilegedToolName,
   isPrivilegedCaller,
+  isPrivilegedToolUsable,
+  privilegedRefusal,
+  privilegedApplicationNames,
   dispatchPrivilegedTool,
 } from "./privileged-tools";
 import {
@@ -586,6 +589,22 @@ export function serverDescriptorOf(server: Server): ServerDescriptor {
  * returns and whether the connection is read-only. Omitted, nothing is narrowed. The entry
  * points pass it: http.ts from the request URL and headers, the stdio main from argv and env.
  */
+/**
+ * What the auth service's application routes answer, with a 404, for an organization the grant has
+ * no membership in (service-didit-auth organizations/views/me.py, both the list and the single
+ * application). It is the membership view's own decision, taken from its records for that call.
+ *
+ * A 404 with any other body is NOT that decision: the request never reached the view (a URL its
+ * routing refused, such as an organization id it does not accept in that form, or a proxy's page).
+ * Compared exactly, so a change of this text in the auth service turns the answer below off, never on.
+ */
+const NOT_A_MEMBER_OF_ORGANIZATION = "Organization not found.";
+
+/** Said with a list of applications in which one has no name (applicationsOpenToPrivilegedCaller). */
+const UNNAMED_APPLICATION_NOTE =
+  "An application listed without a name or mode has not been used yet (it has no sessions, workflows or webhooks), " +
+  "or its name could not be read here.";
+
 export function createServer(
   options: {
     hosted?: boolean;
@@ -1214,7 +1233,12 @@ export function createServer(
     const key = apiKeyScopeOf(authInfo);
     catalog = catalog.filter((t) => !setupCredentialRefusal(t.name, grantScopes, key));
     catalog = catalog.filter((t) => decidePermission({ ...query, tool: wakeshift?.permissionAs(t.name) ?? t.name }) !== "deny");
-    const visible = isPrivileged ? catalog : catalog.filter((t) => !isPrivilegedToolName(t.name));
+    // A privileged caller is offered the privileged tools their own role can run, the same rule as
+    // the organization role above: a tool the backend refuses on every call is not a capability, and
+    // listed all the same it is the one an assistant picks first (privileged-tools.ts).
+    const visible = isPrivileged
+      ? catalog.filter((t) => isPrivilegedToolUsable(t.name, authInfo))
+      : catalog.filter((t) => !isPrivilegedToolName(t.name));
     // A read-only connection has no use for a tool that changes data: it is neither listed nor
     // discoverable, and a call is refused below.
     return selection.readOnly ? visible.filter((t) => annotate(t.name).readOnlyHint) : visible;
@@ -1629,6 +1653,8 @@ export function createServer(
   const liveOrganization =
     liveStore?.organizationId ?? (liveStore?.liveAccess && liveApplication ? await organizationOfApplication(liveApplication) : undefined);
   let liveChecked = false;
+  // The organization the live check answered for and what it answered, once the call has passed it.
+  let openOrganization: { organizationId: string; access: OrganizationAccess } | undefined;
   // The live answer positively carries a permission this tool accepts: the connection may be
   // ahead of the verification service's own cached copy. Kept for the error path below.
   let liveConfirmed = false;
@@ -1676,8 +1702,59 @@ export function createServer(
       if (refusal) return refuse(refusal);
       const acceptedNow = acceptedPermissions(wakeshift?.permissionAs(name) ?? name);
       liveConfirmed = acceptedNow.length > 0 && (access.permissions ?? []).some((p) => acceptedNow.includes(p));
+      openOrganization = { organizationId: liveOrganization, access };
     }
   }
+
+  // The applications a privileged caller may open in an organization they are NOT a member of, for
+  // the two application tools, once the membership routes have refused them. Those routes answer for
+  // the caller's own organizations only, on purpose, while a privileged caller works in customer
+  // organizations with the organization role its own role gives it there. It then had no way to
+  // learn the application id the organization tools ask for.
+  //
+  // Every condition is the auth service's own answer for THIS call; nothing here is remembered.
+  //
+  // - The membership view itself said the grant has no membership in the organization: a 404 that
+  //   carries its own words (NOT_A_MEMBER_OF_ORGANIZATION), read from its records at the moment of
+  //   the call. Any other 404 never reached that view and stands. Every 403 stands too: a member
+  //   whose role the route refuses on purpose, a suspended member, a grant without the management
+  //   scope. Being privileged as well never turns one of those into a list.
+  // - The live access answer for the same organization names a role, the applications that role
+  //   opens, and the permission the tool needs (the membership route checks its own; once it has
+  //   refused, this is the check). The list is that answer's, so it can never name an application
+  //   the caller's role does not open.
+  // - The same answer says the caller is a privileged account with two-factor authentication on,
+  //   the prerequisite of every privileged endpoint.
+  //
+  // Without a live access answer there is none of this (JWKS mode, MCP_PERMISSION_MODE=off, stdio,
+  // where the call may also carry another account's token): the refusal stands.
+  const applicationsOpenToPrivilegedCaller = (refusal: unknown, permission: "list:applications" | "read:applications"): string[] => {
+    const access = openOrganization?.access;
+    const organizationId = argOrg?.toLowerCase();
+    const said = toSafeErrorShape(refusal);
+    if (
+      !hosted ||
+      !organizationId ||
+      said.status !== 404 ||
+      said.message !== NOT_A_MEMBER_OF_ORGANIZATION ||
+      !isPrivilegedCaller(authInfo, { hosted }) ||
+      openOrganization?.organizationId.toLowerCase() !== organizationId ||
+      !access?.role ||
+      !access.accessibleApplications ||
+      access.privilegedTwoFactor !== true ||
+      !(access.permissions ?? []).includes(permission)
+    ) {
+      throw refusal;
+    }
+
+    return access.accessibleApplications;
+  };
+  // One listed application: its id from the live answer, and the name and mode the privileged
+  // organization read knows for that id, nothing else (privileged-tools.ts).
+  const namedApplication = (uuid: string, names: Awaited<ReturnType<typeof privilegedApplicationNames>>) => ({
+    uuid,
+    ...names?.get(uuid.toLowerCase()),
+  });
 
   try {
     // The caller's organization role lacks the permission the backend would demand for
@@ -1747,12 +1824,33 @@ export function createServer(
         result = keyScope ? apiKeyOrganizations(keyScope) : await auth.listOrganizations(stdioAccessTokenArg(args));
         break;
       case "didit_org_list_applications":
-        result = keyScope ? [apiKeyApplication(keyScope)] : await auth.listApplications(argOrg as string, stdioAccessTokenArg(args));
+        result = keyScope
+          ? [apiKeyApplication(keyScope)]
+          : await auth.listApplications(argOrg as string, stdioAccessTokenArg(args)).catch(async (refusal) => {
+              const open = applicationsOpenToPrivilegedCaller(refusal, "list:applications");
+              // An organization with no applications has no names to read: the answer is complete
+              // without the other service, whatever its state.
+              const names = open.length > 0 ? await privilegedApplicationNames(argOrg as string) : undefined;
+              const applications = open.map((uuid) => namedApplication(uuid, names));
+              return {
+                count: applications.length,
+                next: null,
+                previous: null,
+                results: applications,
+                ...(applications.some((app) => !app.name) ? { note: UNNAMED_APPLICATION_NOTE } : {}),
+              };
+            });
         break;
       case "didit_org_get_application":
         result = keyScope
           ? apiKeyApplication(keyScope)
-          : await auth.getApplication(argOrg as string, argApp as string, stdioAccessTokenArg(args));
+          : await auth.getApplication(argOrg as string, argApp as string, stdioAccessTokenArg(args)).catch(async (refusal) => {
+              const wanted = String(argApp ?? "").toLowerCase();
+              const uuid = applicationsOpenToPrivilegedCaller(refusal, "read:applications").find((id) => id.toLowerCase() === wanted);
+              if (!uuid) throw refusal;
+              const application = namedApplication(uuid, await privilegedApplicationNames(argOrg as string));
+              return application.name ? application : { ...application, note: UNNAMED_APPLICATION_NOTE };
+            });
         break;
       case "didit_org_reveal_application_api_key":
         result = await auth.revealApplicationApiKey(argOrg, argApp, args?.confirm, stdioAccessTokenArg(args));
@@ -1837,6 +1935,13 @@ export function createServer(
     // PII and local paths stripped; structuredContent OMITTED so a strict client never
     // validates an error against the tool's success outputSchema.
     const shape = toSafeErrorShape(error);
+    // A privileged tool the backend refused for the caller's role: say which permission the call
+    // needs and what this role can use instead (privileged-tools.ts). The code stays the backend's,
+    // so the audit line still records the refusal as what it was.
+    if (shape.status === 403 && shape.role_refusal !== false && isPrivilegedToolName(name)) {
+      const explained = privilegedRefusal(name, callArgs, authInfo);
+      if (explained) return { content: [{ type: "text" as const, text: `Error [${shape.code}]: ${explained}` }], isError: true };
+    }
     // the caller's CURRENT membership carries a permission this tool accepts (the live
     // answer above said so), but service-didit-verification decides permissions from its own
     // introspection cache, INTROSPECT_CACHE_TIMEOUT = 600 s (core/utils/authentication.py), and

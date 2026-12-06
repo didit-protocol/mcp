@@ -16,6 +16,18 @@ export function isPrivilegedCaller(_authInfo: any, _opts?: { hosted?: boolean })
   return false;
 }
 
+export function isPrivilegedToolUsable(_name: string, _authInfo: any): boolean {
+  return true;
+}
+
+export function privilegedRefusal(_name: string, _args: Record<string, unknown> | undefined, _authInfo: any): string | undefined {
+  return undefined;
+}
+
+export async function privilegedApplicationNames(_organizationId: string): Promise<Map<string, { name?: string; mode?: string }> | undefined> {
+  return undefined;
+}
+
 export const PRIVILEGED_TOOL_DEFS: ToolDef[] = [];
 
 export async function dispatchPrivilegedTool(name: string, _args: any): Promise<any> {

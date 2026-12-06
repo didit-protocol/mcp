@@ -166,6 +166,10 @@ export interface OrganizationAccess {
   permissions?: string[];
   /** The applications the membership can open there (their uuids). */
   accessibleApplications?: string[];
+  /** For a privileged account, whether this same answer says two-factor authentication is on: the
+   *  prerequisite of every privileged endpoint. Absent when the answer is not about a privileged
+   *  account or does not state it, which is neither on nor off. */
+  privilegedTwoFactor?: boolean;
 }
 
 /** Reads that access for one (token, organization) pair, fresh: never from a cache. */
