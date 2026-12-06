@@ -1142,7 +1142,7 @@ export function createServer(
           },
           per_feature_config: {
             type: "object",
-            description: "Optional per-feature config overrides, {FEATURE: {contract keys...}}; validated server-side.",
+            description: "Requested overrides {FEATURE: {key: value}}. Keys and choices: didit_workflow_get_feature_config_schema.",
           },
           include_graph: {
             type: "boolean",

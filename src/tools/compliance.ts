@@ -1,4 +1,5 @@
 import { apiRequest, orgAppPath } from "../config";
+import { configKeys, FEATURE_CONFIG_SCHEMA, WORKFLOW_FEATURES } from "../feature-config-schema";
 import { DiditError } from "../security";
 
 // The build-workflow endpoint is an org/app-scoped console resource; org/app resolve from the
@@ -113,6 +114,33 @@ function refuseRepeatedBranchSteps(spec: Record<string, any>): void {
   });
 }
 
+function validateFeatureOverrides(overrides: unknown): void {
+  if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) return;
+  for (const [feature, config] of Object.entries(overrides)) {
+    const path = `per_feature_config.${feature}`;
+    // The builder reports unsupported features; check settings for features in the contract.
+    if (!WORKFLOW_FEATURES.includes(feature)) continue;
+    if (!config || typeof config !== "object" || Array.isArray(config)) continue;
+    const fields = FEATURE_CONFIG_SCHEMA.features[feature].fields;
+    for (const [key, value] of Object.entries(config)) {
+      const field = `${path}.${key}`;
+      if (!Object.prototype.hasOwnProperty.call(fields, key)) {
+        throw new DiditError({
+          code: "bad_request", message: `Unknown config key "${key}" for ${feature}.`,
+          field, allowed: configKeys(feature),
+        });
+      }
+      const rule = fields[key];
+      if (rule.enum && !(value === null && rule.nullable) && !rule.enum.some((choice) => choice === value)) {
+        throw new DiditError({
+          code: "bad_request", message: `${JSON.stringify(value)} is not a valid choice for ${feature}.${key}.`,
+          field, allowed: rule.enum,
+        });
+      }
+    }
+  }
+}
+
 /** Slim by default: the graph itself stays OUT of the model's context (the
  * document catalog alone is ~100KB and stalled the flash arm into reasoning-only
  * steps, 2026-09-02). The model gets a summary + the accepted spec and applies by
@@ -122,6 +150,7 @@ export async function buildWorkflow(data?: Record<string, any>): Promise<any> {
   const { include_graph, ...spec } = withoutScope(data) ?? {};
   refuseUnknownSpecKeys(spec);
   refuseRepeatedBranchSteps(spec);
+  validateFeatureOverrides(spec.per_feature_config);
   const built = await apiRequest(orgAppPath("/compliance/build-workflow/"), { method: "POST", json: spec });
   if (!built?.graph || include_graph) return { ...built, spec };
   const nodes = Object.values(built.graph.nodes ?? {}) as Array<Record<string, any>>;

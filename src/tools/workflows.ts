@@ -114,7 +114,7 @@ export const WORKFLOW_TOOLS: readonly RegisteredTool[] = [
             type: "array",
             minItems: 1,
             items: WORKFLOW_FEATURE_ITEM,
-            description: "Verification features in execution order. Each: { feature, config?, label? }. Example: [{\"feature\":\"OCR\"},{\"feature\":\"LIVENESS\",\"config\":{\"face_liveness_method\":\"PASSIVE\"}},{\"feature\":\"FACE_MATCH\"}]",
+            description: "Verification features in execution order. Each: { feature, config?, label? }. Set config only when the user asks. Example: [{\"feature\":\"OCR\"},{\"feature\":\"LIVENESS\"},{\"feature\":\"FACE_MATCH\"}]",
           },
           is_default: { type: "boolean", description: "Set as default workflow for new sessions" },
           status: { type: "string", enum: ["draft", "published"], description: "Omit to publish immediately; 'draft' saves without publishing" },

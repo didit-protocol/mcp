@@ -34,6 +34,14 @@ test("build_graph is a read-only workflow tool with the spec surface", async () 
   assert.match(build.description, /ui_workflow_apply_graph \{spec\}/);
   assert.ok(build.inputSchema.properties.include_graph, "include_graph escape hatch missing");
   assert.match(build.description, /regulations are never consulted/i);
+  assert.match(build.inputSchema.properties.per_feature_config.description, /didit_workflow_get_feature_config_schema/);
+  const createFeatures = byName.get("didit_workflow_create").inputSchema.properties.features.description;
+  assert.match(createFeatures, /only when the user asks/i);
+  assert.doesNotMatch(createFeatures, /face_liveness_method|PASSIVE/);
+  // The example is copied as-is: it must still compare the selfie with the document (FACE_MATCH) and set no config.
+  const example = JSON.parse(createFeatures.slice(createFeatures.indexOf("Example: ") + "Example: ".length));
+  assert.deepEqual(example.map((step) => step.feature), ["OCR", "LIVENESS", "FACE_MATCH"]);
+  assert.ok(example.every((step) => step.config === undefined), "the create example sets no config key");
 });
 
 test("the spec root is CLOSED — the level that let `branch_rules` through", async () => {
@@ -79,6 +87,33 @@ test("build_graph refuses an invented spec key before any request, naming the re
   assert.equal(requested, 0, "the invalid spec reached the API");
 });
 
+test("build_graph refuses unknown config keys and invalid enum choices before the API call", async (t) => {
+  const { buildWorkflow } = await import("../dist/tools/compliance.js");
+  const { requestContext } = await import("../dist/config.js");
+  const { configKeys } = await import("../dist/feature-config-schema.js");
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid config reached the API"));
+
+  for (const [key, value, allowed] of [
+    ["id_document_quality_threshold", 50, configKeys("LIVENESS")], // valid only on OCR
+    ["face_liveness_method", "ACTIVE", ["ACTIVE_3D", "FLASHING", "PASSIVE"]],
+  ]) {
+    await assert.rejects(
+      requestContext.run({ accessToken: "tok-config", organizationId: "org-1", applicationId: "app-1" }, () =>
+        buildWorkflow({ features: ["LIVENESS"], per_feature_config: { LIVENESS: { [key]: value } } }),
+      ),
+      (error) => {
+        assert.equal(error.shape.code, "bad_request");
+        assert.equal(error.shape.field, `per_feature_config.LIVENESS.${key}`);
+        assert.ok(error.message.includes(key));
+        if (key === "face_liveness_method") assert.match(error.message, /"ACTIVE"/);
+        assert.deepEqual(error.shape.allowed, allowed);
+        return true;
+      },
+    );
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test("build_graph still passes the whole accepted vocabulary, routing args stripped", async () => {
   // The guard is a closed set, so it is also what would silently break the
   // builder's contract if it fell behind it. include_graph and the org/app
@@ -94,20 +129,25 @@ test("build_graph still passes the whole accepted vocabulary, routing args strip
     });
   };
 
+  const overrides = {
+    OCR: { id_document_quality_threshold: 50, documents_allowed: { MEX: { P: {} } } },
+    LIVENESS: { face_liveness_method: "FLASHING", face_liveness_multiple_faces_action: null },
+  };
   await requestContext.run({ accessToken: "tok-build-ok", organizationId: "org-1", applicationId: "app-1" }, () =>
     buildWorkflow({
       organization_id: "org-1",
       application_id: "app-1",
       include_graph: true,
       subject: "kyc",
-      features: ["OCR"],
+      features: ["OCR", "LIVENESS"],
       countries: { mode: "only", list: ["MEX"] },
       document_rules: [{ country: "USA", document: "DL", state: "NV" }],
-      per_feature_config: { OCR: { id_document_quality_threshold: 50 } },
+      per_feature_config: overrides,
       branches: [{ countries: ["MEX"], features: ["AML"] }],
     }),
   );
 
+  assert.deepEqual(body.per_feature_config, overrides);
   assert.deepEqual(Object.keys(body).sort(), [
     "branches",
     "countries",
