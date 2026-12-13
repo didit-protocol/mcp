@@ -20,7 +20,12 @@
     "wallet-screening",
     "transaction-monitoring",
     "biometrics",
-    "oauth"
+    "oauth",
+    "aml-screening",
+    "age-verification",
+    "phone-verification",
+    "email-verification",
+    "authentication"
   ],
   "mcpServers": "./.mcp.json",
   "rules": "./rules/"

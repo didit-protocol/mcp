@@ -1,7 +1,7 @@
 {
   "name": "didit-mcp",
   "version": "5.1.97",
-  "description": "Identity verification and fraud workflows for AI agents",
+  "description": "Didit for AI agents: identity verification (KYC), KYB, AML screening, age, phone and email verification, transaction monitoring and authentication",
   "mcpServers": {
     "didit": {
       "httpUrl": "https://mcp.didit.me/mcp",

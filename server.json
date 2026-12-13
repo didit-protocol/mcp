@@ -1,8 +1,8 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "me.didit/mcp",
-  "title": "Didit MCP Server",
-  "description": "KYC, KYB, AML, wallet screening, transaction monitoring, and fraud workflows for AI agents.",
+  "title": "Didit",
+  "description": "KYC, KYB, AML screening, age, phone and email verification, transaction monitoring, authentication.",
   "websiteUrl": "https://didit.me",
   "repository": {
     "url": "https://github.com/didit-protocol/mcp",
@@ -42,7 +42,12 @@
         "fraud",
         "biometrics",
         "transaction-monitoring",
-        "oauth"
+        "oauth",
+        "aml-screening",
+        "age-verification",
+        "phone-verification",
+        "email-verification",
+        "authentication"
       ]
     }
   }

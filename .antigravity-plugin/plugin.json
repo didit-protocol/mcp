@@ -25,6 +25,11 @@
     "aml",
     "fraud",
     "wallet-screening",
-    "transaction-monitoring"
+    "transaction-monitoring",
+    "aml-screening",
+    "age-verification",
+    "phone-verification",
+    "email-verification",
+    "authentication"
   ]
 }
