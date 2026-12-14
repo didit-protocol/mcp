@@ -45,7 +45,7 @@ export const CORE_TOOLSET = "core";
 /** Every tool the caller may use. */
 export const ALL_TOOLSETS = "all";
 /** What a connection loads when neither it nor the deployment names anything. */
-export const DEFAULT_TOOLSETS = ALL_TOOLSETS;
+const DEFAULT_TOOLSETS = ALL_TOOLSETS;
 /** Alias for whatever the server's default selection is. */
 const DEFAULT_ALIAS = "default";
 

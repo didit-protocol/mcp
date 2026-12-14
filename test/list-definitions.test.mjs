@@ -247,9 +247,12 @@ test("the tool list stays within its budget", async () => {
     // example with age_months (service-didit-verification#3671) and rewrites the capture-method and Face Match
     // descriptions (#3984); the help said every entry becomes {enabled:1}, which taught callers an entry with no age
     // window, and now says to keep age_months. The short catalog carries neither and shrank by 46 bytes.
-    ["a signed-in person on the hosted server", { hosted: true }, PERSON, 350_303],
+    // By 111 bytes (measured) for the Age Estimation ID fallback face match thresholds
+    // (service-didit-verification#4010): AGE_ESTIMATION accepts face_match_score_decline_threshold and
+    // face_match_score_review_threshold, and the workflow tools that list its settings carry their names.
+    ["a signed-in person on the hosted server", { hosted: true }, PERSON, 350_414],
     // A management grant also receives the six Authentication setup schemas.
-    ["a hosted management grant", { hosted: true }, { ...PERSON, scopes: ["didit:management"] }, 360_228],
+    ["a hosted management grant", { hosted: true }, { ...PERSON, scopes: ["didit:management"] }, 360_339],
     // Raised by 200 bytes with them: the questionnaire shapes (980) and questionnaire_uuid (651)
     // reach an API key connection too, and together took its list to 207,087. By 1 KB with the
     // questionnaire round-trip text above: the API key list moved to 207,982. By 1 KB with the
@@ -258,8 +261,8 @@ test("the tool list stays within its budget", async () => {
     // (the primary secret included) got the six Authentication setup tools a management grant has
     // (service-didit-auth v3.208, a key without scopes covers every resource): 236,999 bytes.
     // By 779 bytes with kyb_key_people_document_ai_prefill, as above. By 485 with the contract of 29 Nov and the
-    // POA age_months note, as above.
-    ["an API key connection", { hosted: true, apiKey: true }, KEY, 290_687],
+    // POA age_months note, as above. By 111 with the Age Estimation fallback face match thresholds, as above.
+    ["an API key connection", { hosted: true, apiKey: true }, KEY, 290_798],
     ["the short catalog", { hosted: true, selection: parseSelection(CORE_TOOLSET, false) }, PERSON, 36_870],
   ];
   for (const [label, options, authInfo, budget] of budgets) {

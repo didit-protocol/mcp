@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -259,6 +260,8 @@ test(`${tool} spans applications when the caller named none of several`, async (
   const paths = [];
   const original = globalThis.fetch;
   globalThis.fetch = async (url) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const path = new URL(String(url)).pathname;
     paths.push(path);
     const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -290,6 +293,8 @@ test("a search narrowed to one application reads only that application", async (
   const paths = [];
   const original = globalThis.fetch;
   globalThis.fetch = async (url) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const path = new URL(String(url)).pathname;
     paths.push(path);
     const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -350,6 +355,8 @@ for (const scoped of [true, false]) {
     const paths = [];
     const original = globalThis.fetch;
     globalThis.fetch = async (url) => {
+      const membership = ownerMembershipResponse(url);
+      if (membership) return membership;
       const path = new URL(String(url)).pathname;
       paths.push(path);
       const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });

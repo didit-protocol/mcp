@@ -102,6 +102,8 @@ import { requestContext, stripRoutingIds, SERVER_VERSION, permissionMode } from 
 import { dropBlankOptionals, type InputSchema } from "./blank-args";
 import { applyCatalogProfile, applyCatalogResult, catalogProfileRefusal, stdioCatalogProfile, CONSOLE_OPEN_TOOL, consoleOpenResult, listWidgetResources, profileServesWidgets, readWidgetResource, widgetToolMeta, widgetTools, type CatalogProfile, type CatalogTool } from "./chatgpt-app";
 import { APPLICATION_IDS_PROP, getOrgAppMap, ORG_APP_PROPS } from "./orgapp";
+import { privateToolError } from "./security";
+import { validateToolEnvelope } from "./tool-contract";
 import { MAX_PAGE_SIZE, PAGE_PROPS, pageParams } from "./paging";
 import { toSafeErrorShape, DiditError } from "./security";
 // Type only: wakeshift.ts (and @wakeshift/sdk) load only when http.ts turns Wakeshift on.
@@ -606,6 +608,23 @@ const UNNAMED_APPLICATION_NOTE =
   "An application listed without a name or mode has not been used yet (it has no sessions, workflows or webhooks), " +
   "or its name could not be read here.";
 
+interface CatalogContracts {
+  toolDefinitions: CatalogTool[];
+  widgets: CatalogTool[];
+  inputSchemaByTool: Map<string, InputSchema>;
+  skillsByKey: Map<string, ReturnType<typeof servedSkills>>;
+}
+
+const DEFAULT_OUTPUT_SCHEMA = {
+  type: "object",
+  description: "Structured result. Fields vary by tool; see the success payload.",
+  additionalProperties: true,
+} as const;
+
+// Static definitions only. Visibility, grants and organization context are per request.
+const plainContracts = new Map<string, CatalogContracts>();
+const eventContracts = new WeakMap<WakeshiftHooks, Map<string, CatalogContracts>>();
+
 export function createServer(
   options: {
     hosted?: boolean;
@@ -684,10 +703,10 @@ export function createServer(
   // ---------------------------------------------------------------------------
   // Tool definitions
   // ---------------------------------------------------------------------------
-  // Built per call of tools/list (the catalog is filtered per caller below) and
-  // once for the dispatcher, which reads each tool's `required` list to tell a
-  // blank optional argument from a blank required one (blank-args.ts).
-  const toolDefinitions = () => [
+  const cache = wakeshift ? eventContracts.get(wakeshift) ?? new Map<string, CatalogContracts>() : plainContracts;
+  if (wakeshift) eventContracts.set(wakeshift, cache);
+  const variant = [profile, hosted, Boolean(docsMcpUrl()), selection.readOnly].join("/");
+  const buildDefinitions = (): CatalogTool[] => [
     // ── Auth ────────────────────────────────────────────────────────────
     {
       name: "didit_account_register",
@@ -1189,8 +1208,23 @@ export function createServer(
 
     ...PRIVILEGED_TOOL_DEFS,
     ...(wakeshift?.toolDefinitions ?? []),
-  ].map((t) => (wakeshift ? { ...t, description: wakeshift.describe(t.name, t.description) } : t));
-  const inputSchemaByTool = new Map(toolDefinitions().map((t) => [t.name, t.inputSchema as InputSchema]));
+  ].map((tool) => (wakeshift ? { ...tool, description: wakeshift.describe(tool.name, tool.description) } : tool));
+  let definitions = cache.get(variant);
+  if (!definitions) {
+    const toolDefinitions = buildDefinitions();
+    const widgets = widgetTools(profile) as CatalogTool[];
+    const inputSchemaByTool = new Map<string, InputSchema>();
+    for (const t of toolDefinitions) inputSchemaByTool.set(t.name, t.inputSchema as InputSchema);
+    for (const t of widgets) inputSchemaByTool.set(t.name, t.inputSchema as InputSchema);
+    definitions = {
+      toolDefinitions,
+      widgets,
+      inputSchemaByTool,
+      skillsByKey: new Map(),
+    };
+    cache.set(variant, definitions);
+  }
+  const { toolDefinitions, widgets, inputSchemaByTool, skillsByKey } = definitions;
 
   // ---------------------------------------------------------------------------
   // What a caller may use, and what a connection lists
@@ -1204,7 +1238,7 @@ export function createServer(
     // Privileged operational tools are emitted ONLY to privileged connections; everyone else never
     // sees them in tools/list (and a call is rejected below). In the open-source build there are none.
     const isPrivileged = isPrivilegedCaller(authInfo, { hosted });
-    const tools: CatalogTool[] = toolDefinitions();
+    const tools: CatalogTool[] = toolDefinitions;
     // Hosted (Bearer-authenticated) catalogs never include the account-bootstrap /
     // checkout / secret-reveal tools — the public app catalog must stay free of
     // credential-collection, checkout, and secret-reveal flows. Privileged (staff)
@@ -1270,27 +1304,33 @@ export function createServer(
   // scopes narrow it: the skills are the same for every caller, and a skill already says which
   // scope or role a tool needs. Unlisted tools count, since the discovery tools reach them.
   const discoveryNames = [TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL_READ, ...(selection.readOnly ? [] : [TOOL_CALL_WRITE])];
-  const skills =
-    lean && options.skills !== false
-      ? servedSkills(profile, {
-          known: new Set([...toolDefinitions().map((tool) => tool.name), TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL_READ, TOOL_CALL_WRITE, DOCS_SEARCH_TOOL]),
-          offered: new Set([
-            ...applyCatalogProfile(
-              toolDefinitions().filter(
-                (tool) =>
-                  !isPrivilegedToolName(tool.name) &&
-                  !(hosted && HOSTED_APP_EXCLUDED_TOOLS.has(tool.name) && !(moneyTools && tool.name === MONEY_TOOL)) &&
-                  !(describesApiKey ? PERSON_ONLY_TOOLS : KEY_ONLY_TOOLS).has(tool.name) &&
-                  (!selection.readOnly || readOnlyTool(tool.name)),
-              ),
-              profile,
-              readOnlyTool,
-            ).map((tool) => tool.name),
-            ...discoveryNames,
-          ]),
-          localOnly: hosted ? new Set([...HOSTED_APP_EXCLUDED_TOOLS].filter((name) => !ACCOUNT_BOOTSTRAP_TOOLS.has(name))) : new Set(),
-        })
-      : [];
+  let skills: ReturnType<typeof servedSkills> = [];
+  if (lean && options.skills !== false) {
+    const skillsKey = `${moneyTools ? 1 : 0}/${describesApiKey ? 1 : 0}`;
+    let cachedSkills = skillsByKey.get(skillsKey);
+    if (!cachedSkills) {
+      cachedSkills = servedSkills(profile, {
+        known: new Set([...toolDefinitions.map((tool) => tool.name), TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL_READ, TOOL_CALL_WRITE, DOCS_SEARCH_TOOL]),
+        offered: new Set([
+          ...applyCatalogProfile(
+            toolDefinitions.filter(
+              (tool) =>
+                !isPrivilegedToolName(tool.name) &&
+                !(hosted && HOSTED_APP_EXCLUDED_TOOLS.has(tool.name) && !(moneyTools && tool.name === MONEY_TOOL)) &&
+                !(describesApiKey ? PERSON_ONLY_TOOLS : KEY_ONLY_TOOLS).has(tool.name) &&
+                (!selection.readOnly || readOnlyTool(tool.name)),
+            ),
+            profile,
+            readOnlyTool,
+          ).map((tool) => tool.name),
+          ...discoveryNames,
+        ]),
+        localOnly: hosted ? new Set([...HOSTED_APP_EXCLUDED_TOOLS].filter((name) => !ACCOUNT_BOOTSTRAP_TOOLS.has(name))) : new Set(),
+      });
+      skillsByKey.set(skillsKey, cachedSkills);
+    }
+    skills = cachedSkills;
+  }
   const capabilities: ServerDescriptor["capabilities"] = lean
     ? {
         tools: {},
@@ -1385,11 +1425,7 @@ export function createServer(
   return {
     tools: offered.map((t) => ({
       ...t,
-      outputSchema: (t as { outputSchema?: unknown }).outputSchema ?? {
-        type: "object",
-        description: "Structured result. Fields vary by tool; see the success payload.",
-        additionalProperties: true,
-      },
+      outputSchema: (t as { outputSchema?: unknown }).outputSchema ?? DEFAULT_OUTPUT_SCHEMA,
       annotations: {
         ...((t as { annotations?: Record<string, unknown> }).annotations ?? {}),
         ...annotate(t.name),
@@ -1404,7 +1440,7 @@ export function createServer(
       },
     })).concat(
       // The console's entry tool (ChatGPT sidebar entrypoint), on /mcp/chatgpt only.
-      widgetTools(profile) as never[],
+      widgets as never[],
     ),
   };
 });
@@ -1427,7 +1463,7 @@ export function createServer(
     // Console (management) tools target /organization/{org}/application/{app}/... paths.
     // An explicit organization_id / application_id in the tool arguments takes precedence
     // over the token's org context; both flow into requestContext so orgAppPath() resolves.
-    const callArgs = (toolArgs ?? {}) as Record<string, unknown>;
+    const callArgs = (toolArgs && typeof toolArgs === "object" && !Array.isArray(toolArgs) ? toolArgs : {}) as Record<string, unknown>;
     const argOrg = typeof callArgs.organization_id === "string" ? callArgs.organization_id : undefined;
     const argApp = typeof callArgs.application_id === "string" ? callArgs.application_id : undefined;
     // Permission pre-check verdict (permissions.ts): decided once here so the audit line
@@ -1445,16 +1481,14 @@ export function createServer(
       targetOrg: argOrg || tokenOrg,
     });
     const permissionCheck = permission === "would_deny" ? permission : undefined;
-    // Local sign-in (device code): only a stdio server with no Bearer of its own reads the stored
-    // credentials, so hosted mode and DIDIT_ACCESS_TOKEN setups are untouched.
+    const keyScope = apiKeyScopeOf(authInfo);
+    const envelopeError = validateToolEnvelope(toolArgs) ?? (via ? validateToolEnvelope(request.params.arguments) : undefined);
+    // A refused call must not refresh local sign-in as a side effect.
     const storedToken =
-      !authInfo?.token && !hosted && !process.env.DIDIT_ACCESS_TOKEN && !ACCOUNT_BOOTSTRAP_TOOLS.has(toolName)
+      !envelopeError && !unwrapError && !authInfo?.token && !hosted &&
+      !process.env.DIDIT_ACCESS_TOKEN && !ACCOUNT_BOOTSTRAP_TOOLS.has(toolName)
         ? await storedDeviceLoginToken()
         : undefined;
-    // An API key connection (api-key-connection.ts) is one application: its key goes out as
-    // x-api-key and never as a Bearer, and the organization and application are the key's own.
-    // A call that names another one is refused below rather than silently redirected.
-    const keyScope = apiKeyScopeOf(authInfo);
     // The caller's CURRENT membership, read from service-didit-auth for the organization a call
     // acts in: the dispatcher below asks it for that organization, and a
     // cross-organisation fan-out asks it for each organization it is about to read.
@@ -1463,7 +1497,7 @@ export function createServer(
       hosted && !keyScope && options.liveAccess && authInfo?.token && permissionMode() !== "off"
         ? (organizationId: string) => options.liveAccess!(authInfo!.token!, organizationId)
         : undefined;
-    return requestContext.run(
+    const response = await requestContext.run(
       keyScope
         ? {
             apiKey: authInfo?.token,
@@ -1494,7 +1528,8 @@ export function createServer(
       () => auditToolCall({ tool: toolName, args: callArgs, authInfo, hosted, permissionCheck, via }, async () => {
   const name = toolName;
   const refuse = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
-  if (unwrapError) return refuse(unwrapError);
+  if (unwrapError) return refuse("Error [bad_request]: " + unwrapError);
+  if (envelopeError) return refuse(`Error [${envelopeError.code}]: ${envelopeError.message}`);
   // A read-only connection never changes data, whatever the client has listed or remembers.
   if (selection.readOnly && !annotate(name).readOnlyHint) {
     return refuse(
@@ -1534,7 +1569,7 @@ export function createServer(
   // tools only — on an update tool a `""` can mean "clear this field", and a
   // dropped one would PATCH nothing and report success.
   let args = dropBlankOptionals(
-    stripRoutingIds(toolArgs),
+    stripRoutingIds(callArgs),
     annotate(name).readOnlyHint ? inputSchemaByTool.get(name) : undefined,
   );
 
@@ -1587,6 +1622,15 @@ export function createServer(
       ],
       isError: true,
     };
+  }
+
+  if (
+    keyScope &&
+    ["application_id", "organization_id"].some(
+      (key) => key in callArgs && callArgs[key] !== undefined && callArgs[key] !== null && typeof callArgs[key] !== "string",
+    )
+  ) {
+    return refuse("Error [bad_request]: Routing identifiers must be strings.");
   }
 
   // Mirror of the tools/list exclusion for the one money tool: a remote connector never creates
@@ -1758,9 +1802,11 @@ export function createServer(
   // privileged caller with a few limited memberships then got `rate_limited` in every customer
   // organization (production, 6 Dec 2026).
   //
-  // The organization map is still built for such a call when it is not cached (ensureScopeDefaults),
-  // and still asks that route about each of the caller's OWN organizations. Those requests can
-  // still be refused or throttled; they no longer decide this answer.
+  // Only didit_org_list_applications with no application in scope builds the organization map
+  // (ensureScopeDefaults, when it is not cached); didit_org_get_application names both ids, so
+  // ensureScopeDefaults returns before reading the map. The map asks that route only about the
+  // caller's OWN organizations where their row shows Owner or Admin, or the role could not be read
+  // (orgapp.ts buildOrgAppMap). Those requests no longer decide this answer.
   const applicationsOfPrivilegedAccess = (permission: "list:applications" | "read:applications"): string[] | undefined => {
     const open = openToPrivilegedCaller(permission);
 
@@ -2032,7 +2078,13 @@ export function createServer(
     };
   }
       }),
-    );
+    ).catch(() => ({
+      isError: true, content: [{ type: "text" as const, text: "Error [tool_error]: The request could not be completed." }],
+    }));
+    if (response.isError && response.content.some(block => privateToolError(typeof block.text === "string" ? block.text : "", callArgs, authInfo?.token))) {
+      return { isError: true, content: [{ type: "text", text: "Error [tool_error]: The request could not be completed." }] };
+    }
+    return response;
   });
 
   // After the handlers are set: attach wraps them in place.

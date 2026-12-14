@@ -1,4 +1,4 @@
-# Didit MCP Server
+# Didit
 
 [![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=didit&config=%7B%22url%22%3A%22https%3A%2F%2Fmcp.didit.me%2Fmcp%22%2C%22autoApprove%22%3A%5B%5D%7D)
 
@@ -423,7 +423,7 @@ A key that is not listed here is not part of the contract and is dropped silentl
 
 <!-- BEGIN GENERATED FEATURE CONFIG REFERENCE -->
 
-_Generated from `schema/feature-config-schema.json` (contract `sha256:e66e171a827885ceb6a28c3f66f73c3774e3bdecde7c5626b0a4ec62392506ee`, schema version 1), which is a copy of the artifact `service-didit-verification` generates from its feature-config serializers. Do not edit by hand — run `npm run schema:readme`._
+_Generated from `schema/feature-config-schema.json` (contract `sha256:5f0e902b9e1eae653c27f960b715308c18769936fe6a444a4e4305aee12f88f9`, schema version 1), which is a copy of the artifact `service-didit-verification` generates from its feature-config serializers. Do not edit by hand — run `npm run schema:readme`._
 
 ### AGE_ESTIMATION
 
@@ -452,6 +452,8 @@ Configuration for Age Estimation feature.
 | `face_luminance_max_threshold` | integer \| null | integer >=0 <=100 |  |
 | `face_luminance_min_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the selfie is darker than `face_luminance_min_threshold`. |
 | `face_luminance_min_threshold` | integer \| null | integer >=0 <=100 |  |
+| `face_match_score_decline_threshold` | integer \| null | integer >=0 <=100 | Decline when the ID fallback portrait match score is at or below this value. Defaults to 30. |
+| `face_match_score_review_threshold` | integer \| null | integer >=0 <=100 | Review when the ID fallback portrait match score is above the decline threshold and at or below this value. Defaults to 60. |
 | `face_privacy_mode_enabled` | boolean \| null | boolean |  |
 | `face_quality_decline_threshold` | integer \| null | integer >=0 <=100 |  |
 | `face_quality_review_threshold` | integer \| null | integer >=0 <=100 |  |

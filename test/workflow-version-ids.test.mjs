@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { searchWorkflows } from "../dist/tools/search.js";
@@ -53,6 +54,8 @@ const ROUTES = {
 
 const stubFetch = (routes) => {
   globalThis.fetch = async (url, init = {}) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const handler = routes[`${init.method ?? "GET"} ${String(url).split("?")[0]}`];
 
     return handler ? json(handler) : json({ detail: "Not found." }, 404);

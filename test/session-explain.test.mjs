@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -571,6 +572,8 @@ const json = (body, status = 200) =>
 
 const stubFetch = (routes, calls) => {
   globalThis.fetch = async (url) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const path = String(url).split("?")[0];
     calls.push(path);
 

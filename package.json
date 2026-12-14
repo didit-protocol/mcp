@@ -1,6 +1,6 @@
 {
   "name": "@didit-protocol/mcp-server",
-  "version": "5.1.97",
+  "version": "5.1.98",
   "description": "Didit MCP Server - AI agent integration for identity verification APIs",
   "main": "dist/index.js",
   "bin": {
@@ -21,7 +21,8 @@
     "schema:check": "node scripts/update-readme-schema.mjs --check",
     "skills:generate": "node scripts/generate-skills.mjs",
     "skills:check": "node scripts/generate-skills.mjs --check",
-    "catalog:export": "node scripts/export-tool-catalog.mjs"
+    "catalog:export": "node scripts/export-tool-catalog.mjs",
+    "lint": "tsc && knip --include files,dependencies,unlisted,exports,types"
   },
   "keywords": [
     "didit",
@@ -30,11 +31,20 @@
     "identity",
     "ai-agent",
     "kyc",
-    "aml"
+    "aml",
+    "kyb",
+    "aml screening",
+    "age verification",
+    "phone verification",
+    "email verification",
+    "transaction monitoring",
+    "authentication"
   ],
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "ajv": "^8.18.0",
+    "ajv-formats": "^3.0.1",
     "compression": "^1.8.2",
     "express": "^5.0.0",
     "jose": "^6.0.0",
@@ -48,6 +58,9 @@
     "@types/node": "^20.0.0",
     "@types/on-headers": "^1.0.4",
     "@wakeshift/sdk": "0.11.1",
+    "esbuild": "^0.28.2",
+    "fast-check": "^4.11.0",
+    "knip": "^5.88.1",
     "ts-node": "^10.9.0",
     "typescript": "^5.3.0"
   },

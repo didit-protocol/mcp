@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "../dist/index.js";
@@ -37,6 +38,8 @@ const ORGS = [
 function stubFetch({ orgLevel, perApp }) {
   const calls = [];
   globalThis.fetch = async (url) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const parsed = new URL(String(url));
     const path = parsed.pathname;
     calls.push(path);

@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "../dist/index.js";
@@ -29,6 +30,8 @@ const json = (body) =>
 
 test("didit_context_get reports each application's mode, not just its name", async () => {
   globalThis.fetch = async (url) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const path = String(url).split("?")[0];
 
     if (path === `${AUTH}/organizations/me/`) return json([{ uuid: "org-1", name: "Taylor" }]);

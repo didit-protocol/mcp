@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "../dist/index.js";
@@ -67,6 +68,8 @@ function stubBackend({ completedFeatures = ["QUESTIONNAIRE"] } = {}) {
   const calls = [];
 
   globalThis.fetch = async (url, init = {}) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const path = String(url).split("?")[0];
     const body = init.body ? JSON.parse(init.body) : undefined;
     calls.push({ path, method: init.method ?? "GET", body });

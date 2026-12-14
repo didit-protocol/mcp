@@ -23,9 +23,9 @@ export interface OrgRef {
   orgId: string;
   orgName: string;
   apps: AppRef[];
-  /** listApplications failed for this org — its apps are UNKNOWN, not empty. */
+  /** Application discovery failed for this org — its apps are UNKNOWN, not empty. */
   appsError?: boolean;
-  /** Where `apps` came from when the organization's application list was refused: the signed-in
+  /** Applications available through the signed-in
    *  member's own row in the member list. An application there carries a `mode` when the row gives one
    *  (service-didit-auth v3.197 and later); an entry written as a bare id has none. */
   appsSource?: "membership";
@@ -98,34 +98,18 @@ async function memberIdentifier(): Promise<string | undefined> {
   return typeof me?.identifier === "string" && me.identifier ? me.identifier : undefined;
 }
 
-/**
- * The applications the signed-in member may open, read from their OWN row in the member list.
- *
- * GET /organizations/me/{org}/applications/ answers 403 to every role but Owner and Admin
- * ("Only organization owners and admins can manage applications."), while the same person can
- * list the team (list:members) and their row carries `accessible_applications` — the ids the
- * app-scoped tools already accept. Reading it separates "refused" from "none": before this,
- * every non-admin role was shown an empty organization and told it had no applications.
- *
- * The member list is paged (`?limit=` / `?offset=`, answering `{count, next, previous, results}`),
- * and the caller's own row is not necessarily on the first page: in a large organization that
- * row can be on page 2 or later, so reading one page answered "could not be determined" for
- * exactly the teams this fallback exists for. everyPage (paging.ts) is the same reader the
- * organization and application discovery use; its callback hands back only the page holding the
- * caller's row, with no `next`, so paging stops there. The read keeps that helper's page cap, so
- * a list that never ends cannot hang the call. A page that cannot be read, or a read the cap
- * stopped before the end, answers undefined (UNKNOWN), never "no applications".
- *
- * Each application keeps the `mode` its entry in the row carries, and has none when the entry gives
- * none (a bare id, or an older auth answer). Undefined means the row could not be
- * read (not that it is empty): the caller must report the organization's apps as UNKNOWN.
- */
-async function appsFromOwnMembership(orgId: string, identifier: string): Promise<AppRef[] | undefined> {
+interface Membership {
+  products?: { role?: { slug?: string; is_system?: boolean } | null }[];
+  accessible_applications?: unknown[];
+}
+
+/** Find the caller's own row, stopping after the page that contains it. */
+async function ownMembership(orgId: string, identifier: string): Promise<Membership | undefined> {
   // Called directly rather than through tools/members.listMembers: that module imports ORG_APP_PROPS
   // from here, and importing it back would be a cycle.
   const path = `/organizations/${pathSegment(orgId, "organization_id")}/members/`;
   const wanted = identifier.toLowerCase();
-  const ownRow = (rows: any[]): any =>
+  const ownRow = (rows: any[]): Membership | undefined =>
     rows.find((m) => typeof m?.identifier === "string" && m.identifier.toLowerCase() === wanted);
   const whole = await everyPage(async (page) => {
     const answer = await apiRequest(path, { baseUrl: DIDIT_AUTH_BASE_URL, params: page });
@@ -135,43 +119,65 @@ async function appsFromOwnMembership(orgId: string, identifier: string): Promise
     // Stop at the page that has the row: everyPage ends a paged read on a page with no `next`.
     return found ? { ...answer, results: [found], next: null } : answer;
   });
-  if (!whole.complete) return undefined;
-  const mine = ownRow(whole.rows);
-  if (!mine || !Array.isArray(mine.accessible_applications)) return undefined;
-  return membershipAppRefs(mine.accessible_applications);
+  return whole.complete ? ownRow(whole.rows) : undefined;
+}
+
+/**
+ * What the caller's own member row says about the applications route, which refuses every role but
+ * Owner and Admin, and whose refusals count toward the auth service's repeated-denial throttle.
+ * "privileged" and "limited" are known; "unknown" means the role could not be read (identity or a
+ * member page failed, paging stopped early, or the row is missing or carries no roles).
+ */
+interface Access {
+  kind: "privileged" | "limited" | "unknown";
+  member?: Membership;
+}
+
+async function accessIn(orgId: string, identifier: string | undefined): Promise<Access> {
+  if (!identifier) return { kind: "unknown" };
+  let member: Membership | undefined;
+  try {
+    member = await ownMembership(orgId, identifier);
+  } catch {
+    // Any failure, a 403 included, leaves the role unknown. A refused member list does not prove a
+    // limited role: an Owner or Admin whose token lacks the management scope (a verification-only
+    // grant) or is not accepted on console routes is refused there too, yet the applications route
+    // answers them.
+    return { kind: "unknown" };
+  }
+  if (!Array.isArray(member?.products) || member.products.length === 0) return { kind: "unknown", member };
+  // Owner and Admin span every product. The top-level role is a display name,
+  // which a custom role may share with a system role.
+  const privileged = member.products.some(
+    (product) => product?.role?.is_system === true && (product.role.slug === "owner" || product.role.slug === "admin"),
+  );
+  return { kind: privileged ? "privileged" : "limited", member };
 }
 
 async function buildOrgAppMap(): Promise<OrgRef[]> {
   const orgs = extractResults(await listOrganizations());
-  // Fetched at most once per map, and only when an organization's applications are refused.
-  let identifier: Promise<string | undefined> | undefined;
-  const ownIdentifier = () => (identifier ??= memberIdentifier().catch(() => undefined));
+  const identifier = orgs.length ? await memberIdentifier().catch(() => undefined) : undefined;
   const refs = await Promise.all(
     orgs.map(async (o): Promise<OrgRef | null> => {
       const orgId = idOf(o);
       if (!orgId) return null;
-      let apps: AppRef[] = [];
-      let appsError = false;
-      let appsSource: OrgRef["appsSource"];
-      try {
-        apps = toAppRefs(await listApplications(orgId));
-      } catch {
-        // Refused or failed, which is UNKNOWN, not "none". A non-admin role is refused here by
-        // design, so ask the member list for the applications this person can actually open.
+      const org = { orgId, orgName: nameOf(o) };
+      const access = await accessIn(orgId, identifier);
+      // A confirmed limited role is never asked: the route refuses it by design. An Owner or Admin,
+      // or a caller whose role could not be read, gets one request, so a failed membership lookup
+      // does not hide an Owner's applications.
+      if (access.kind !== "limited") {
         try {
-          const own = await ownIdentifier();
-          const fromMembership = own ? await appsFromOwnMembership(orgId, own) : undefined;
-          if (fromMembership) {
-            apps = fromMembership;
-            appsSource = "membership";
-          } else {
-            appsError = true;
-          }
+          return { ...org, apps: toAppRefs(await listApplications(orgId)) };
         } catch {
-          appsError = true;
+          // The role may have changed since the membership was read, or it was never known.
         }
       }
-      return { orgId, orgName: nameOf(o), apps, ...(appsSource ? { appsSource } : {}), ...(appsError ? { appsError } : {}) };
+      const member = access.member;
+      const apps = Array.isArray(member?.accessible_applications)
+        ? membershipAppRefs(member.accessible_applications)
+        : undefined;
+      return apps ? { ...org, apps, appsSource: "membership" } : { ...org, apps: [], appsError: true };
     }),
   );
   return refs.filter((r): r is OrgRef => r !== null);

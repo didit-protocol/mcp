@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "../dist/index.js";
@@ -33,6 +34,8 @@ const json = (body, status = 200) =>
 function stubFetch() {
   const read = [];
   globalThis.fetch = async (url) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const path = new URL(String(url)).pathname;
     const scope = /^\/v3\/organization\/([^/]+)\/(?:application\/([^/]+)\/)?/.exec(path);
 

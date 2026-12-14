@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "../dist/index.js";
@@ -31,6 +32,8 @@ const AUTH_ROUTES = {
 function stubFetch(handler) {
   const calls = [];
   globalThis.fetch = async (url, init = {}) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const path = String(url).split("?")[0];
     if (path in AUTH_ROUTES) return json(AUTH_ROUTES[path]);
     calls.push({ path: path.replace(API, ""), method: init.method ?? "GET" });

@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -39,6 +40,8 @@ function backend(routes) {
   const seen = [];
   const original = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const target = String(url);
     seen.push({ url: target, path: new URL(target).pathname, query: Object.fromEntries(new URL(target).searchParams), method: init.method ?? "GET" });
     for (const [match, answer] of routes) if (new URL(target).pathname.endsWith(match)) return answer(target);

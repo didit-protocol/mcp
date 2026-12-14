@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -349,6 +350,8 @@ const SANDBOX = "11111111-2222-4333-8444-555555555555";
 
 /** The auth service and the API of a freshly created account. */
 function newAccountBackend(url) {
+  const membership = ownerMembershipResponse(url);
+  if (membership) return membership;
   if (url === `${AUTH}/programmatic/verify-email/`) {
     return json({
       ...signIn("signup"),

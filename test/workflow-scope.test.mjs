@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resolveWorkflowScope, searchWorkflows } from "../dist/tools/search.js";
@@ -13,6 +14,8 @@ const json = (body, status = 200) =>
 /** Route fetches by exact URL path (query stripped); anything unrouted 404s like the backend. */
 const stubFetch = (routes) => {
   globalThis.fetch = async (url) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const handler = routes[String(url).split("?")[0]];
 
     if (!handler) return json({ detail: "Not found." }, 404);

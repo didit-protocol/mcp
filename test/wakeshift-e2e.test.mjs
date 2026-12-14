@@ -1,3 +1,4 @@
+import { ownerRow } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -186,6 +187,8 @@ test("Claude Code and Codex are woken by the Didit backend's signed events", { s
       if (!sub) return json(200, { active: false });
       return json(200, { active: true, sub, token_use: "mcp", organization_id: sub === "eve" ? "org-2" : ORG, exp: Math.floor(Date.now() / 1000) + 3600 });
     }
+    if (path === "/auth/v2/users/me/") return json(200, { identifier: user });
+    if (path === `/auth/v2/organizations/${user === "eve" ? "org-2" : ORG}/members/`) return json(200, [ownerRow(user)]);
     if (path === "/auth/v2/organizations/me/") return json(200, [{ uuid: user === "eve" ? "org-2" : ORG, name: "Acme" }]);
     if (path.endsWith("/applications/")) return json(200, [{ uuid: user === "eve" ? "app-2" : APP, name: "Acme", mode: "live" }]);
     if (req.method === "POST" && path === "/v3/session/") {

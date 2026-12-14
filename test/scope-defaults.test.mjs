@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "../dist/index.js";
@@ -23,6 +24,8 @@ const json = (body, status = 200) =>
 function stubFetch(routes) {
   const calls = [];
   globalThis.fetch = async (url) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     calls.push(String(url));
     const body = routes[String(url).split("?")[0]];
     if (body === undefined) return json({ detail: "Not found." }, 404);
@@ -320,6 +323,8 @@ test("when the applications cannot be read, the error still says how to find the
 test("an organization whose applications could not be listed makes the choices incomplete, and the error says so", async () => {
   withToken("tok-choices-partial");
   globalThis.fetch = async (url) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const path = String(url).split("?")[0];
     if (path === `${AUTH}/organizations/me/`) return json([{ uuid: UUID(1), name: "Acme" }, { uuid: UUID(2), name: "Globex" }]);
     if (path === `${AUTH}/organizations/me/${UUID(1)}/applications/`) return json([{ uuid: UUID(11), name: "Main" }]);

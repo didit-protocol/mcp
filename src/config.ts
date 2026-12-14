@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { authFetch } from "./auth-fetch";
+import { authFetch, keepAliveFetch } from "./auth-fetch";
 import { DiditError, isRoleRefusal, parseErrorBody, statusToCode, statusToHint, resolveFileSource, pathSegment, setHostedCallProbe } from "./security";
 import type { FileSource } from "./security";
 import type { ApiKeyScope } from "./api-key-connection";
@@ -413,8 +413,8 @@ export async function apiRequest(path: string, opts: ApiRequestOptions = {}): Pr
     init.body = JSON.stringify(json);
   }
 
-  // service-didit-auth may require mTLS in a region (auth-fetch.ts); the verification API does not.
-  const res = await (baseUrl === DIDIT_AUTH_BASE_URL ? authFetch : fetch)(url.toString(), init);
+  // service-didit-auth may require mTLS in a region (auth-fetch.ts); the verification API reuses the shared keep-alive pool.
+  const res = await (baseUrl === DIDIT_AUTH_BASE_URL ? authFetch : keepAliveFetch)(url.toString(), init);
 
   if (res.ok && opts.responseType) {
     const binary = BINARY_RESPONSES[opts.responseType];

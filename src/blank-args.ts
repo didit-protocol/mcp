@@ -37,10 +37,14 @@ export function dropBlankOptionals<T extends Record<string, unknown> | undefined
   schema: InputSchema | undefined,
 ): T {
   if (!args || !schema) return args;
-  const required = new Set(schema.required ?? []);
-  const kept = Object.entries(args).filter(
-    ([key, value]) => required.has(key) || !isBlank(value, schema.properties?.[key]),
-  );
-
-  return (kept.length === Object.keys(args).length ? args : Object.fromEntries(kept)) as T;
+  const props = schema.properties;
+  const required = schema.required;
+  let kept: Record<string, unknown> | undefined;
+  for (const key in args) {
+    if (!Object.prototype.hasOwnProperty.call(args, key)) continue;
+    if (!isBlank(args[key], props?.[key]) || required?.includes(key)) continue;
+    kept ??= { ...args };
+    delete kept[key];
+  }
+  return (kept ?? args) as T;
 }

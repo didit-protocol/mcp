@@ -25,16 +25,41 @@ export interface ToolResultLike {
 }
 
 /** Deterministic JSON: object keys sorted recursively, so key order never changes the digest. */
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+export function canonicalJson(value: unknown, seen?: WeakSet<object>): string {
+  if (value === null) return "null";
+  const type = typeof value;
+  if (type === "string" || type === "number" || type === "boolean") return JSON.stringify(value) ?? "null";
+  if (type !== "object") return "null";
 
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`);
+  const obj = value as object;
+  if (seen?.has(obj)) return '"[circular]"';
+  const nextSeen = seen ?? new WeakSet<object>();
+  nextSeen.add(obj);
+  try {
+    if (Array.isArray(obj)) {
+      const len = obj.length;
+      if (len === 0) return "[]";
+      let out = "[" + canonicalJson(obj[0], nextSeen);
+      for (let i = 1; i < len; i++) out += "," + canonicalJson(obj[i], nextSeen);
+      return out + "]";
+    }
 
-  return `{${entries.join(",")}}`;
+    const record = obj as Record<string, unknown>;
+    const keys = Object.keys(record);
+    if (keys.length === 0) return "{}";
+    if (keys.length > 1) keys.sort();
+    let json = "{";
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const v = record[key];
+      if (v === undefined) continue;
+      if (json.length > 1) json += ",";
+      json += JSON.stringify(key) + ":" + canonicalJson(v, nextSeen);
+    }
+    return json + "}";
+  } finally {
+    nextSeen.delete(obj);
+  }
 }
 
 export function argsDigest(args: unknown): string {

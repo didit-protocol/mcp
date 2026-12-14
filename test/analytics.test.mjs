@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { requestContext } from "../dist/config.js";
@@ -22,6 +23,8 @@ const TODAY = {
 function backend(t) {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const parsed = new URL(String(url));
     if (parsed.pathname.endsWith("/organizations/me/")) return Response.json([{ uuid: ORG, name: "Acme" }]);
     if (parsed.pathname.endsWith("/applications/")) return Response.json([{ uuid: APP, name: "Live" }, { uuid: APP_2, name: "Second" }]);

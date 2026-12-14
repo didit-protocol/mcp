@@ -1,3 +1,4 @@
+import { containsPrivateName, redactPrivateNames } from "./private-error-text";
 // Ported verbatim from the audited mcp-server-v2-public hardening core (config.ts).
 // Surface-agnostic security/correctness helpers: structured errors, DRF error parsing,
 // sanitization, secret redaction, path-segment + SSRF + file-upload guards.
@@ -588,6 +589,9 @@ export function assertSafeWebhookUrl(rawUrl: unknown, field = "url"): string {
 
 // ── Error sanitization (WS-G security) ────────────────────────────────────────
 const SENSITIVE_KEY_RE = /(api[_-]?key|credentials?|secret|token|password|passwd|pwd|authorization|bearer|refresh[_-]?token|client[_-]?secret|signing[_-]?secret)/i;
+// Non-secret metadata/enum keys that happen to contain words like "credential" or "token".
+const NON_SECRET_KEY_RE = /^(?:credential_source|token_type|auth_method|key_type)$/i;
+const isSensitiveKey = (key: string): boolean => !NON_SECRET_KEY_RE.test(key) && SENSITIVE_KEY_RE.test(key);
 
 /** Canonical RFC-4122 UUID (8-4-4-4-12 hex). A legitimate resource id. */
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
@@ -602,7 +606,7 @@ const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\
  * restore them at the end.
  */
 export function sanitizeText(input: unknown): string {
-  let s = typeof input === "string" ? input : String(input ?? "");
+  let s = typeof input === "string" ? input : typeof input === "number" || typeof input === "boolean" ? String(input) : "";
   // Redact secret-shaped tokens FIRST — BEFORE UUID preservation — so a secret like
   // "didit-<uuid>" / "sk_live_…" is redacted whole instead of having its UUID tail
   // preserved (which would shrink it below the match threshold and let it slip).
@@ -612,6 +616,8 @@ export function sanitizeText(input: unknown): string {
   s = s.replace(/\b(?:didit|sk|pk|rk|whsec|key)[_-][A-Za-z0-9_\-]{6,}/gi, (m) =>
     /^didit_[a-z_]+$/.test(m) ? m : "[redacted-secret]",
   );
+  s = s.replace(/\b(bearer|basic)\s+[A-Za-z0-9+/_.=-]{4,}/gi, "$1 [redacted-token]");
+  s = s.replace(/\bdocument_name\b\s*["']?\s*[:=]\s*["']?[^\s,"'}\]]+/gi, "document_name=[redacted]");
   // Stash canonical UUIDs so no downstream rule can touch them, then restore.
   const uuids: string[] = [];
   s = s.replace(UUID_RE, (m) => {
@@ -631,23 +637,24 @@ export function sanitizeText(input: unknown): string {
   s = s.replace(/\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+/g, "[redacted-token]");
   s = s.replace(/\b[A-Za-z0-9_\-]{24,}\b/g, (m) => (/[A-Za-z]/.test(m) && /\d/.test(m) ? "[redacted-token]" : m));
   s = s.replace(/(?<!\w)\+?\d[\d\s().\-]{6,}\d(?!\w)/g, "[redacted-phone]");
+  s = redactPrivateNames(s);
   // Restore the preserved UUIDs.
   s = s.replace(/UUID(\d+)/g, (_m, i) => uuids[Number(i)] ?? "");
   return s;
 }
 
-/** Recursively redact sensitive-keyed values and sanitize string leaves. */
-export function redactDeep(value: any): any {
+/** Recursively redact sensitive-keyed values and sanitize string leaves (cycle-safe). */
+export function redactDeep(value: any, seen = new WeakSet<object>()): any {
   if (typeof value === "string") return sanitizeText(value);
-  if (Array.isArray(value)) return value.map(redactDeep);
-  if (value && typeof value === "object") {
-    const out: Record<string, any> = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = SENSITIVE_KEY_RE.test(k) ? "[redacted]" : redactDeep(v);
-    }
-    return out;
+  if (!value || typeof value !== "object") return value;
+  if (seen.has(value)) return "[circular]";
+  seen.add(value);
+  if (Array.isArray(value)) return value.map((item) => redactDeep(item, seen));
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = isSensitiveKey(k) || k === "document_name" ? "[redacted]" : redactDeep(v, seen);
   }
-  return value;
+  return out;
 }
 
 /**
@@ -691,19 +698,23 @@ export function sanitizeErrorShape(shape: DiditErrorShape): DiditErrorShape {
  * become a clean `network_error`; everything else is sanitized + wrapped.
  */
 export function toSafeErrorShape(error: any): DiditErrorShape {
-  if (error instanceof DiditError) return sanitizeErrorShape(error.shape);
-  const raw = error && error.message ? String(error.message) : String(error);
-  const isTransport =
-    /fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|EPIPE|socket hang up|network|getaddrinfo|\bTLS\b|certificate|self[- ]signed/i.test(raw) ||
-    (error && (error.name === "FetchError" || error.code === "ECONNREFUSED" || error.code === "ENOTFOUND"));
-  if (isTransport) {
-    return {
-      code: "network_error",
-      message: "Could not reach the Didit API (network/transport error).",
-      hint: "Check connectivity and retry. If it persists, the API may be temporarily unavailable.",
-    };
+  try {
+    if (error instanceof DiditError) return sanitizeErrorShape(error.shape);
+    const raw = typeof error?.message === "string" ? error.message : typeof error === "string" ? error : "Tool call failed.";
+    const isTransport =
+      /fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|EPIPE|socket hang up|network|getaddrinfo|\bTLS\b|certificate|self[- ]signed/i.test(raw) ||
+      (error && (error.name === "FetchError" || error.code === "ECONNREFUSED" || error.code === "ENOTFOUND"));
+    if (isTransport) {
+      return {
+        code: "network_error",
+        message: "Could not reach the Didit API (network/transport error).",
+        hint: "Check connectivity and retry. If it persists, the API may be temporarily unavailable.",
+      };
+    }
+    return { code: "error", message: sanitizeText(raw) };
+  } catch {
+    return { code: "error", message: "Tool call failed." };
   }
-  return { code: "error", message: sanitizeText(raw) };
 }
 
 /** Map an HTTP status to a stable machine-readable error code. */
@@ -1007,4 +1018,40 @@ export function redactCollection(payload: any, redactor: (item: any) => any): an
     return { ...payload, results: payload.results.map(redactor) };
   }
   return redactor(payload);
+}
+
+/** Error text may include a handler's hint, upstream code, URL or enum.
+ * Apply this last check to the assembled reply, including early refusals. */
+export function privateToolError(text: string, args: unknown, token?: string): boolean {
+  if (typeof text !== "string") return false;
+  // A one-character fixture password can occur inside an ordinary word.
+  // Short secrets match whole tokens, long opaque values anywhere in the text.
+  let tokens: Set<string> | undefined;
+  const containsValue = (value: string) => {
+    if (value.length >= 6) return text.includes(value);
+    tokens ??= new Set(text.split(/[^\p{L}\p{N}_-]+/u));
+    return tokens.has(value);
+  };
+  if (
+    containsPrivateName(text) ||
+    /\bdocument_name\b\s*["']?\s*[:=]/i.test(text) ||
+    /\b(?:bearer|basic)\s+[a-z0-9+/_.=-]{4,}/i.test(text) ||
+    /\b(?:sk|pk|rk|whsec|key)[_-][a-z\d_-]{6,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+/i.test(text) ||
+    (token && containsValue(token))
+  ) {
+    return true;
+  }
+  const seen = new WeakSet<object>();
+  const pending: [unknown, boolean][] = [[args, false]];
+  while (pending.length) {
+    const [value, sensitive] = pending.pop()!;
+    if (typeof value === "string" && sensitive && value && containsValue(value)) return true;
+    if (value && typeof value === "object" && !seen.has(value)) {
+      seen.add(value);
+      for (const [key, child] of Object.entries(value)) {
+        pending.push([child, sensitive || isSensitiveKey(key) || key === "document_name"]);
+      }
+    }
+  }
+  return false;
 }

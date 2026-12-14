@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -294,6 +295,8 @@ test("an API key connection is no person: its user is an opaque hash of the appl
 function stubDidit(t, routes) {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const u = new URL(String(url));
     // The org/app discovery reads every page (paging.ts), so it carries limit and offset.
     const at = u.origin + u.pathname;

@@ -205,6 +205,14 @@ globalThis.fetch = async (url, init = {}) => {
     if (body.requested_org) liveQuestions.push(body.requested_org);
     return json(introspected(body.requested_org, body.token));
   }
+  const identifier = "member@example.test";
+  if (path.endsWith("/auth/v2/users/me/")) return json({ identifier });
+  const members = new URL(url).pathname.match(/^\/auth\/v2\/organizations\/([^/]+)\/members\/$/);
+  if (members) {
+    const member = membershipOf(members[1]);
+    return json([{ identifier, products: [{ role: { slug: member.role, is_system: member.role !== "custom" } }],
+      accessible_applications: members[1] === ORG ? organization.apps : [APP2] }]);
+  }
   // The membership routes take paging parameters, so match the path without the query.
   if (path === "https://auth.example.test/auth/v2/organizations/me/") {
     const results = [{ uuid: ORG, name: "Acme" }];

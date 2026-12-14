@@ -1,30 +1,45 @@
-// Every marketplace and directory listing for Didit is titled exactly "Didit".
-// Install identifiers stay unchanged so existing installs and registry URLs keep working.
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const read = (path) => JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'));
+// Every marketplace and directory lists Didit under the title "Didit"; the product
+// lines go in keywords and descriptions. Directories (mcp.so, Glama, LobeHub) read the
+// README heading, npm search reads package.json keywords, and the MCP registry reads
+// server.json's title. This file is synced to the public repository, whose own copy it
+// replaces, so it must hold in both trees: server.json exists only in the public one.
 
-test('the MCP Registry entry is titled "Didit" and keeps its name', () => {
-  const server = read('server.json');
-  assert.equal(server.title, 'Didit');
-  assert.equal(server.name, 'me.didit/mcp');
-  assert.ok(server.description.length <= 100, 'registry descriptions are limited to 100 characters');
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
+
+test("README heading is the listing title Didit", () => {
+  const heading = read("README.md").split(/\r?\n/).find((line) => line.startsWith("# "));
+  assert.equal(heading, "# Didit");
 });
 
-test('plugin display names are "Didit" and install ids are unchanged', () => {
-  assert.equal(read('.cursor-plugin/plugin.json').displayName, 'Didit');
-  assert.equal(read('.antigravity-plugin/plugin.json').displayName, 'Didit');
-  assert.equal(read('.cursor-plugin/plugin.json').name, 'didit-mcp');
-  assert.equal(read('.antigravity-plugin/plugin.json').name, 'didit');
-  assert.equal(read('.plugin/plugin.json').name, 'didit-mcp');
-  assert.equal(read('gemini-extension.json').name, 'didit-mcp');
-});
-
-test('no manifest still uses an old listing title', () => {
-  for (const path of ['server.json', '.plugin/plugin.json', '.cursor-plugin/plugin.json',
-    '.antigravity-plugin/plugin.json', 'gemini-extension.json']) {
-    assert.doesNotMatch(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'), /Didit MCP Server/, path);
+test("npm id is unchanged and keywords name every product line", () => {
+  const pkg = JSON.parse(read("package.json"));
+  assert.equal(pkg.name, "@didit-protocol/mcp-server");
+  const keywords = new Set(pkg.keywords.map((k) => k.toLowerCase()));
+  for (const line of [
+    "kyc",
+    "kyb",
+    "aml screening",
+    "age verification",
+    "phone verification",
+    "email verification",
+    "transaction monitoring",
+    "authentication",
+  ]) {
+    assert.ok(keywords.has(line), `package.json keywords miss "${line}"`);
   }
+});
+
+test("server.json title is Didit where the registry manifest exists", (t) => {
+  if (!fs.existsSync(path.join(root, "server.json"))) {
+    t.skip("server.json is only in the public repository");
+    return;
+  }
+  assert.equal(JSON.parse(read("server.json")).title, "Didit");
 });

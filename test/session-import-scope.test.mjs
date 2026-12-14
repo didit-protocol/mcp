@@ -1,3 +1,4 @@
+import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -27,6 +28,8 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 function stubFetch() {
   const requests = [];
   globalThis.fetch = async (url, init) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
     const u = new URL(String(url));
     const headers = new Headers(init?.headers ?? {});
     requests.push({

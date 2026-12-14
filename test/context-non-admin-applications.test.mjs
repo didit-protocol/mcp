@@ -37,6 +37,7 @@ const MEMBERS = [
     user_id: "user-owner",
     identifier: "owner@acme.test",
     role: "Owner",
+    products: [{ role: { slug: "owner", is_system: true } }],
     accessible_applications: [{ uuid: "app-1", name: "Acme Prod" }, { uuid: "app-2", name: "Acme Sandbox" }],
   },
   {
@@ -44,6 +45,7 @@ const MEMBERS = [
     user_id: "user-reader",
     identifier: "reader@acme.test",
     role: "Reader",
+    products: [{ role: { slug: "reader", is_system: true } }],
     accessible_applications: [{ uuid: "app-1", name: "Acme Prod" }, { uuid: "app-2", name: "Acme Sandbox" }],
   },
 ];
@@ -56,7 +58,7 @@ const MEMBERS = [
  * one `{count, next, previous, results}` page per request, advancing by `offset`. A page written
  * as `{ status }` is that page failing. Left out, the whole `members` list answers in one page.
  */
-function stubAuth({ appsStatus = 200, membersStatus = 200, members = MEMBERS, memberPages } = {}) {
+function stubAuth({ appsStatus = 200, membersStatus = 200, members = MEMBERS, memberPages, identifier = MEMBERS[1].identifier, orgs = ORGS, membersByOrg = {}, meStatus = 200 } = {}) {
   const calls = [];
   // The query string each members request carried: the list is read page by page, not once.
   calls.params = [];
@@ -64,14 +66,15 @@ function stubAuth({ appsStatus = 200, membersStatus = 200, members = MEMBERS, me
     const target = new URL(String(url));
     const path = target.pathname;
     calls.push(path);
-    if (path === "/auth/v2/organizations/me/") return json(ORGS);
-    if (path === "/auth/v2/organizations/me/org-1/applications/") {
+    if (path === "/auth/v2/organizations/me/") return json(orgs);
+    if (path.endsWith("/applications/")) {
       return appsStatus === 200
         ? json(APP_ROWS)
         : json({ detail: "Only organization owners and admins can manage applications." }, appsStatus);
     }
-    if (path === "/auth/v2/users/me/") return json({ identifier: "reader@acme.test", full_name: "Rita Reader" });
-    if (path === "/auth/v2/organizations/org-1/members/") {
+    if (path === "/auth/v2/users/me/") return meStatus === 200 ? json({ identifier }) : json({ detail: "Unavailable." }, meStatus);
+    if (path.endsWith("/members/")) {
+      const rows = membersByOrg[path.split("/")[4]] ?? members;
       calls.params.push(target.search);
       if (memberPages) {
         const offset = Number(target.searchParams.get("offset") ?? 0);
@@ -91,7 +94,7 @@ function stubAuth({ appsStatus = 200, membersStatus = 200, members = MEMBERS, me
         return json({ count, next: index < memberPages.length - 1 ? "next" : null, previous: null, results: page });
       }
       return membersStatus === 200
-        ? json({ count: members.length, results: members })
+        ? json({ count: rows.length, results: rows })
         : json({ detail: "You do not have permission to perform this action." }, membersStatus);
     }
     if (path === `${new URL(API).pathname}/organization/org-1/application/app-1/lists/`) {
@@ -145,25 +148,51 @@ test("a Reader gets their applications from their own membership row, not an emp
   assert.match(org.applications_note, /unknown mode/i, "this row carries no mode: the warning stays");
   assert.equal(org.applications_unknown, undefined);
   assert.equal(payload.applications_unknown, undefined);
-  assert.ok(
-    calls.indexOf("/auth/v2/organizations/me/org-1/applications/") <
-      calls.indexOf("/auth/v2/organizations/org-1/members/"),
-    `the applications route is still tried first, got:\n${calls.join("\n")}`,
-  );
+  assert.ok(!calls.some((path) => path.endsWith("/applications/")));
 });
 
-test("the applications route is refused, the membership is not read for an Owner/Admin (output unchanged)", async () => {
-  const calls = stubAuth();
+test("twelve limited memberships make zero applications requests", async () => {
+  const orgs = Array.from({ length: 12 }, (_, i) => ({ uuid: `limited-${i}`, name: `Team ${i}` }));
+  const custom = { ...MEMBERS[1], role: "Admin", products: [{ role: { slug: "custom-admin", is_system: false } }] };
+  const calls = stubAuth({ orgs, membersByOrg: { "limited-0": [custom] } });
+  const payload = JSON.parse(textOf(await callTool("didit_context_get", {}, "tok-twelve-limited")));
+
+  assert.equal(calls.filter((path) => path.endsWith("/applications/")).length, 0);
+  assert.equal(calls.filter((path) => path.endsWith("/users/me/")).length, 1);
+  assert.equal(payload.organization_count, 12);
+  assert.equal(payload.application_count, 24);
+  assert.ok(payload.organizations.every((org) => org.applications_source === "membership"));
+});
+
+test("only the Admin organization in a mixed map uses the applications route", async () => {
+  const admin = { ...MEMBERS[1], role: "Admin", products: [{ role: { slug: "admin", is_system: true } }] };
+  const orgs = [...ORGS, { uuid: "admin-org", name: "Admin team" }];
+  const calls = stubAuth({ orgs, membersByOrg: { "admin-org": [admin] } });
+  await callTool("didit_context_get", {}, "tok-mixed-roles");
+  assert.deepEqual(calls.filter((path) => path.endsWith("/applications/")), ["/auth/v2/organizations/me/admin-org/applications/"]);
+});
+
+test("an Owner gets the full applications payload", async () => {
+  const calls = stubAuth({ identifier: MEMBERS[0].identifier });
 
   const res = await callTool("didit_context_get", {}, "tok-owner-unchanged");
 
   assert.equal(res.isError, undefined, textOf(res));
   assert.equal(textOf(res), OWNER_PAYLOAD);
-  assert.ok(!calls.some((p) => p.endsWith("/members/") || p.endsWith("/users/me/")), calls.join("\n"));
+  assert.ok(calls.includes("/auth/v2/organizations/me/org-1/applications/"));
 });
 
-test("when the fallback fails too, the organization says its applications are unknown — never zero", async () => {
-  stubAuth({ appsStatus: 403, membersStatus: 403 });
+test("an Owner whose applications request fails still gets the membership applications", async () => {
+  const calls = stubAuth({ identifier: MEMBERS[0].identifier, appsStatus: 403 });
+  const payload = JSON.parse(textOf(await callTool("didit_context_get", {}, "tok-owner-fallback")));
+  assert.equal(payload.application_count, 2);
+  assert.equal(payload.organizations[0].applications_source, "membership");
+  assert.equal(calls.filter((path) => path.endsWith("/members/")).length, 1);
+  assert.equal(calls.filter((path) => path.endsWith("/applications/")).length, 1);
+});
+
+test("when membership cannot be read, the organization says its applications are unknown — never zero", async () => {
+  const calls = stubAuth({ membersStatus: 403, appsStatus: 403 });
 
   const res = await callTool("didit_context_get", {}, "tok-reader-fallback-failed");
 
@@ -175,6 +204,51 @@ test("when the fallback fails too, the organization says its applications are un
   assert.equal(payload.applications_unknown, true);
   assert.equal(payload.application_count, undefined, "a blind count must not be reported as zero");
   assert.match(payload.applications_note, /unknown|could not be listed/i);
+  // A refused member list leaves the role unknown, so the applications route is still asked once.
+  assert.equal(calls.filter((path) => path.endsWith("/applications/")).length, 1);
+});
+
+// PR #396 review: a membership lookup that FAILS is not a limited role. Only a readable row without
+// Owner/Admin may skip the applications route; anything else, a refused member list included, must
+// still ask it once, or an Owner loses their applications.
+test("an Owner whose member list is refused for the token's scope still gets the full list", async () => {
+  // A verification-only grant: the console member list answers 403 for the scope, while the
+  // applications route checks the organization and the Owner/Admin role only.
+  const calls = stubAuth({ identifier: MEMBERS[0].identifier, membersStatus: 403 });
+  const res = await callTool("didit_context_get", {}, "tok-owner-members-scope-403");
+  assert.equal(textOf(res), OWNER_PAYLOAD);
+  assert.equal(calls.filter((path) => path.endsWith("/applications/")).length, 1);
+});
+
+test("an Owner still gets the full list when /users/me/ fails", async () => {
+  const calls = stubAuth({ identifier: MEMBERS[0].identifier, meStatus: 500 });
+  const res = await callTool("didit_context_get", {}, "tok-owner-me-failed");
+  assert.equal(textOf(res), OWNER_PAYLOAD);
+  assert.equal(calls.filter((path) => path.endsWith("/applications/")).length, 1);
+});
+
+for (const status of [500, 429]) {
+  test(`an Owner still gets the full list when the member list answers ${status}`, async () => {
+    const calls = stubAuth({ identifier: MEMBERS[0].identifier, membersStatus: status });
+    const res = await callTool("didit_context_get", {}, `tok-owner-members-${status}`);
+    assert.equal(textOf(res), OWNER_PAYLOAD);
+    assert.equal(calls.filter((path) => path.endsWith("/applications/")).length, 1);
+  });
+}
+
+test("an Owner whose row is missing from the member list still gets the full list", async () => {
+  const calls = stubAuth({ identifier: "someone-else@acme.test" });
+  const res = await callTool("didit_context_get", {}, "tok-owner-row-missing");
+  assert.equal(textOf(res), OWNER_PAYLOAD);
+  assert.equal(calls.filter((path) => path.endsWith("/applications/")).length, 1);
+});
+
+test("an unreadable role whose applications request is refused says the applications are unknown", async () => {
+  const calls = stubAuth({ appsStatus: 403, meStatus: 500 });
+  const payload = JSON.parse(textOf(await callTool("didit_context_get", {}, "tok-unknown-refused")));
+  assert.equal(payload.organizations[0].applications_unknown, true);
+  assert.equal(payload.application_count, undefined);
+  assert.equal(calls.filter((path) => path.endsWith("/applications/")).length, 1, "one attempt, no retry");
 });
 
 test("a member row with no accessible applications is a known empty list, not an unknown one", async () => {
