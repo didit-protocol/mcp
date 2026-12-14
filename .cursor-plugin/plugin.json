@@ -18,7 +18,13 @@
     "kyb",
     "aml",
     "fraud",
-    "oauth"
+    "oauth",
+    "aml-screening",
+    "age-verification",
+    "phone-verification",
+    "email-verification",
+    "transaction-monitoring",
+    "authentication"
   ],
   "mcpServers": ".mcp.json",
   "rules": "rules/"
