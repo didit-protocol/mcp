@@ -24,6 +24,10 @@ export function privilegedRefusal(_name: string, _args: Record<string, unknown> 
   return undefined;
 }
 
+export function privilegedPermissionRefusal(_name: string, _args: Record<string, unknown> | undefined, _authInfo: any): string | undefined {
+  return undefined;
+}
+
 export async function privilegedApplicationNames(_organizationId: string): Promise<Map<string, { name?: string; mode?: string }> | undefined> {
   return undefined;
 }

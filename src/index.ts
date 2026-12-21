@@ -54,6 +54,7 @@ import {
   isPrivilegedCaller,
   isPrivilegedToolUsable,
   privilegedRefusal,
+  privilegedPermissionRefusal,
   privilegedApplicationNames,
   dispatchPrivilegedTool,
 } from "./privileged-tools";
@@ -1662,6 +1663,14 @@ export function createServer(
     return { content: [{ type: "text", text: profileRefusal }], isError: true };
   }
 
+  // Mirror of the tools/list staff-permission filter (isPrivilegedToolUsable): a staff tool whose
+  // staff_permissions claim the role lacks is refused on the call as well (after the catalog profile, so an endpoint that does not offer staff tools never recommends them), not only left unlisted.
+  if (isPrivilegedToolName(name)) {
+    const missing = privilegedPermissionRefusal(name, callArgs, authInfo);
+    if (missing) return { content: [{ type: "text", text: missing }], isError: true };
+  }
+
+
   // The console's entry tool (chatgpt-app.ts): no Didit call, it names the page to open.
   if (name === CONSOLE_OPEN_TOOL) {
     if (!profileServesWidgets(profile)) return { content: [{ type: "text", text: `Unknown tool: ${name}` }], isError: true };
@@ -1958,6 +1967,24 @@ export function createServer(
         break;
       }
       case "didit_org_reveal_application_api_key":
+        // A staff account reads customer organizations it is NOT a member of (staff org access), but
+        // never their secrets: revealing a customer's API key is a member's act. Fail closed - only a
+        // live answer that says `membership` lets a privileged caller through; a staff-access role, an
+        // answer that states no source, or no live answer at all is refused.
+        if (isPrivilegedCaller(authInfo, { hosted })) {
+          const source = openOrganization?.access.roleSource;
+          const staffAccess = source === ROLE_FROM_PRIVILEGED_ORGANIZATION_ACCESS;
+          if (hosted ? source !== "membership" : staffAccess) {
+            throw new DiditError({
+              code: "forbidden",
+              message:
+                "Security: Didit staff cannot reveal a customer's application API key. Staff access to an organization you are not a member of is read-only for secrets.",
+              hint: "Do not retry. The customer copies the key from their own application page in the Didit console; staff never receive it.",
+              status: 403,
+              role_refusal: false,
+            });
+          }
+        }
         result = await auth.revealApplicationApiKey(argOrg, argApp, args?.confirm, stdioAccessTokenArg(args));
         break;
 

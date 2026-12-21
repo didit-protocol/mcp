@@ -183,21 +183,75 @@ test("an x-api-key connection is logged as such, and the key never is", async ()
   });
 });
 
-test("an auth service that does not answer is not reported as a bad credential", async () => {
-  introspection = () => json({ error: "unavailable" }, 503);
-  await withApp(async (server) => {
-    const { answer, lines } = await refusalsOf(() =>
-      request(server, { body: INITIALIZE, headers: { Authorization: "Bearer person.access.token" } }),
-    );
+const ACTIVE = () => json({ active: true, sub: "u-1", organization_id: "org-1", token_use: "mcp", exp: Math.floor(Date.now() / 1000) + 3600 });
+const UNAVAILABLE = {
+  "throttling": () => json({}, 429),
+  "a network error": () => Promise.reject(new Error("ECONNRESET")),
+  "a 5xx": () => json({ detail: "upstream connect error" }, 502),
+  "a timeout": () => Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+};
 
-    // The verifier distinguishes "the service did not answer" (500, retryable) from "the token is
-    // refused" (401, sign in again) — so the log must too.
-    assert.equal(answer.status, 500);
-    assert.equal(lines.length, 1, JSON.stringify(lines));
-    assert.equal(lines[0].reason, "server_error");
-    assert.equal(lines[0].credential, "authorization");
+for (const path of ["/mcp", "/mcp/claude"]) {
+  test(`${path}: an unanswered auth service is a retryable 503, not a 500 or a sign-in challenge`, async (t) => {
+    if (path !== "/mcp" && !profileServesWidgets("chatgpt")) {
+      t.skip("the open-source build serves /mcp only");
+
+      return;
+    }
+    await withApp(async (server) => {
+      // The same token in every case: an auth service that did not answer is never cached, so the
+      // later requests still reach it.
+      const send = (headers = { Authorization: "Bearer person.access.token" }) =>
+        refusalsOf(() => request(server, { path, body: INITIALIZE, headers }));
+
+      let malformedCalls = 0;
+      introspection = () => (malformedCalls++, ACTIVE());
+      const malformed = await send({ Authorization: "Bearer  person.access.token" });
+      assert.equal(malformed.answer.status, 401);
+      assert.equal(malformedCalls, 0);
+
+      for (const [failure, answerWith] of Object.entries(UNAVAILABLE)) {
+        let calls = 0;
+        introspection = () => (calls++, answerWith());
+        const { answer, lines } = await send();
+
+        assert.equal(answer.status, 503, `${failure}: ${answer.raw.slice(0, 200)}`);
+        assert.equal(answer.headers["retry-after"], "5", failure);
+        assert.match(answer.headers["access-control-expose-headers"], /\bRetry-After\b/i);
+        assert.equal(answer.headers["www-authenticate"], undefined, `${failure}: no sign-in challenge`);
+        const body = JSON.parse(answer.raw);
+        assert.equal(body.jsonrpc, "2.0");
+        assert.match(body.error.message, /temporarily unavailable/);
+        assert.doesNotMatch(answer.raw, /introspection|HTTP 502|TimeoutError|upstream|ECONNRESET|person\.access\.token/i, `${failure}: no upstream detail`);
+        assert.equal(calls, 2, `${failure}: retried once, as before`);
+        assert.equal(lines.length, 1, JSON.stringify(lines));
+        assert.equal(lines[0].message, "hosted request refused: auth_unavailable status=503 credential=authorization");
+        assert.equal(lines[0].path, path);
+        assert.ok(!JSON.stringify(lines).includes("person.access.token"), "the token must never reach the log");
+      }
+
+      // An API key in x-api-key takes the same path.
+      introspection = UNAVAILABLE["a 5xx"];
+      const key = await send({ "x-api-key": "dk_live_unanswered_key" });
+      assert.equal(key.answer.status, 503);
+      assert.equal(key.lines[0].message, "hosted request refused: auth_unavailable status=503 credential=x-api-key");
+
+      // A refused credential still gets the SDK's 401 challenge.
+      introspection = () => json({ active: false });
+      const refused = await send();
+      assert.equal(refused.answer.status, 401);
+      assert.match(refused.answer.headers["www-authenticate"] ?? "", /^Bearer error="invalid_token"/);
+      assert.equal(refused.lines[0].reason, "credential_refused");
+
+      // And an accepted one is served, with no refusal line.
+      introspection = ACTIVE;
+      const served = await send();
+      assert.equal(served.answer.status, 200, served.answer.raw.slice(0, 200));
+      assert.match(served.answer.raw, /"serverInfo"/);
+      assert.deepEqual(served.lines, []);
+    });
   });
-});
+}
 
 test("a reachability probe with GET is logged with its method", async () => {
   introspection = () => json({ active: false });
@@ -534,8 +588,12 @@ test("every reason has its exact text, pinned so a new one cannot slip in unread
 
     assert.equal(countableLine("hosted request refused", reason, status, credential), text);
   }
-  // The one reason only the verification path can produce (accepted-credentials.ts), and the
-  // not-answered line, in the same fixed shape.
+  // The reasons only the verification path can produce (accepted-credentials.ts,
+  // auth-unavailable.ts), and the not-answered line, in the same fixed shape.
+  assert.equal(
+    countableLine("hosted request refused", "auth_unavailable", 503, "authorization"),
+    "hosted request refused: auth_unavailable status=503 credential=authorization",
+  );
   assert.equal(
     countableLine("hosted request refused", "unsupported_credential", 401, "authorization"),
     "hosted request refused: unsupported_credential status=401 credential=authorization",

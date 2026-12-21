@@ -1,11 +1,12 @@
 import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/provider.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
-import { InvalidTokenError, ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
 import { apiKeyAuthInfo, looksLikeApiKey } from "../api-key-connection";
 import { authFetch } from "../auth-fetch";
 import type { OrganizationAccess } from "../permissions";
 import { isAcceptedToken, unsupportedCredentialError } from "./accepted-credentials";
+import { AuthServiceUnavailableError } from "./auth-unavailable";
 import { privilegedRole } from "./privileged-role";
 import {
   MCP_OAUTH_INTROSPECT_URL,
@@ -40,8 +41,8 @@ export class IntrospectionTokenVerifier implements OAuthTokenVerifier {
    * network error or a 5xx became `invalid_token` (401), and the assistant told the user "your
    * Didit session has expired, sign in again" in the middle of a workflow build (local first-try
    * run of the staging demo prompt: "Introspection request failed: TimeoutError"). It is retried
-   * once and, if the service still does not answer, reported as a server error (500), which the
-   * caller can retry, never as a reason to sign in again.
+   * once and, if the service still does not answer, reported as `AuthServiceUnavailableError`, which
+   * the hosted endpoints answer with a retryable 503, never as a reason to sign in again.
    */
   private async introspect(body: Record<string, string>): Promise<Record<string, unknown> | null> {
     let failure = "";
@@ -64,7 +65,7 @@ export class IntrospectionTokenVerifier implements OAuthTokenVerifier {
         failure = String(err);
       }
     }
-    throw new ServerError(`Token introspection unavailable: ${failure}`);
+    throw new AuthServiceUnavailableError(`Token introspection unavailable: ${failure}`);
   }
 
   async verifyAccessToken(token: string): Promise<AuthInfo> {

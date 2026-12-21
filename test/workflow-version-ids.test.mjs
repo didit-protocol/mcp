@@ -2,7 +2,7 @@ import { ownerMembershipResponse } from "./helpers/owner-membership.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { searchWorkflows } from "../dist/tools/search.js";
-import { publishWorkflow } from "../dist/tools/workflow-graph.js";
+import { getWorkflowGraph, publishWorkflow } from "../dist/tools/workflow-graph.js";
 import { WORKFLOW_TOOLS } from "../dist/tools/workflows.js";
 import { SESSION_TOOLS } from "../dist/tools/sessions.js";
 import { runForScope } from "../dist/orgapp.js";
@@ -113,6 +113,72 @@ test("didit_workflow_get labels the version and says whether it is the live one"
   assert.equal(old.is_live_version, false);
   assert.equal(live.is_live_version, true);
   assert.match(old.ids_note, /workflow_id/);
+});
+
+/**
+ * The draft behind a live workflow.
+ *
+ * Prod 18-dec (thread eadb0130): "can you fix the v3 draft" was answered six times
+ * with "the editor only opens the live v2", until the customer pasted the draft's
+ * URL. Every read said has_draft and none said which version that draft is, so the
+ * agent had "no way to address the draft by its own ID" (thread 92e068c5).
+ */
+const graphOf = (uuid, status) => ({ uuid, workflow_id: STABLE, status, version: 5, graph: { start_node: "a", nodes: {} } });
+
+const GRAPH_ROUTES = {
+  ...ROUTES,
+  [`GET ${APP}/verification-settings/${LIVE}/workflow-graph/`]: graphOf(LIVE, "published"),
+  [`GET ${APP}/verification-settings/${DRAFT}/`]: { uuid: DRAFT, workflow_id: STABLE, status: "draft", version: 6 },
+  [`GET ${APP}/verification-settings/${DRAFT}/workflow-graph/`]: graphOf(DRAFT, "draft"),
+};
+
+test("didit_workflow_get on the live version names its pending draft", async () => {
+  stubFetch(ROUTES);
+  const live = await inContext("draft-get", () => runForScope("org-1", "app-1", () => getTool.run({ workflow_id: LIVE })));
+
+  assert.equal(live.draft_version_uuid, DRAFT);
+  assert.match(live.draft_note, /draft_version_uuid/);
+});
+
+test("didit_workflow_get_graph on the live version names its pending draft", async () => {
+  stubFetch(GRAPH_ROUTES);
+  const live = await inContext("draft-graph", () => getWorkflowGraph(STABLE, SCOPE));
+
+  assert.equal(live.uuid, LIVE);
+  assert.equal(live.draft_version_uuid, DRAFT);
+});
+
+test("the draft itself is not announced as having another draft", async () => {
+  stubFetch(GRAPH_ROUTES);
+  const draft = await inContext("draft-self", () => getWorkflowGraph(DRAFT, SCOPE));
+
+  assert.equal(draft.uuid, DRAFT);
+  assert.equal("draft_version_uuid" in draft, false);
+});
+
+test("an archived draft is not offered", async () => {
+  stubFetch({
+    ...GRAPH_ROUTES,
+    [`GET ${APP}/verification-settings/${STABLE}/versions/`]: {
+      results: [
+        { uuid: DRAFT, workflow_id: STABLE, status: "draft", version: 6, is_archived: true },
+        { uuid: LIVE, workflow_id: STABLE, status: "published", version: 5 },
+      ],
+    },
+  });
+  const live = await inContext("draft-archived", () => getWorkflowGraph(STABLE, SCOPE));
+
+  assert.equal("draft_version_uuid" in live, false);
+});
+
+test("an unreadable version history never fails the graph read", async () => {
+  const { [`GET ${APP}/verification-settings/${STABLE}/versions/`]: _history, ...routes } = GRAPH_ROUTES;
+
+  stubFetch(routes);
+  const live = await inContext("draft-unreadable", () => getWorkflowGraph(STABLE, SCOPE));
+
+  assert.equal(live.uuid, LIVE);
+  assert.equal("draft_version_uuid" in live, false);
 });
 
 test("a publish result labels the stable workflow_id next to the version it made live", async () => {

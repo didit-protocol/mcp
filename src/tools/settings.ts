@@ -51,17 +51,33 @@ export function labelWorkflowVersion(row: any, live?: any): any {
   return { ...row, version_uuid: row.uuid, ...liveness };
 }
 
-/** The live version of a workflow: the newest published one in its version history (listed newest
- *  first). undefined when the history cannot be read. */
-async function liveWorkflowVersion(workflowId: string): Promise<any> {
+/** A workflow's versions, newest first. undefined when the history cannot be read. */
+async function workflowVersions(workflowId: string): Promise<any[] | undefined> {
   const history = await apiRequest(orgAppPath(`/verification-settings/${pathSegment(workflowId, "workflow_id")}/versions/`)).catch(
     () => null,
   );
   const versions = Array.isArray(history) ? history : history?.results;
 
-  if (!Array.isArray(versions) || versions.length === 0) return undefined;
+  return Array.isArray(versions) && versions.length > 0 ? versions : undefined;
+}
 
-  return versions.find(isPublishedVersion) ?? null;
+const DRAFT_NOTE =
+  "This version is not the draft: the workflow's unpublished changes are in draft_version_uuid. Pass " +
+  "it as workflow_id to read or edit the draft, or to open it in the console editor.";
+
+/** The version that holds a workflow's unpublished changes (max 1 per workflow), named on any
+ *  OTHER version. has_draft alone left the caller with no id to read the draft by. */
+function pendingDraft(uuid: string, versions: any[] = []): Record<string, string> {
+  const draft = versions.find((row) => String(row?.status ?? "").toLowerCase() === "draft" && !row.is_archived);
+
+  return draft?.uuid && draft.uuid !== uuid ? { draft_version_uuid: draft.uuid, draft_note: DRAFT_NOTE } : {};
+}
+
+/** pendingDraft for a version read on its own. A draft is never asked for its own draft. */
+export async function pendingDraftOf(row: any): Promise<Record<string, string>> {
+  if (!row?.uuid || !row.workflow_id || !isPublishedVersion(row)) return {};
+
+  return pendingDraft(row.uuid, await workflowVersions(row.workflow_id));
 }
 
 /** didit_workflow_list in one application, its rows labelled like a search row: the list shows
@@ -82,7 +98,11 @@ export async function getWorkflowVersion(uuid: string): Promise<any> {
 
   if (!wf?.uuid || !wf.workflow_id) return wf;
 
-  return { ...labelWorkflowVersion(wf, await liveWorkflowVersion(wf.workflow_id)), ids_note: WORKFLOW_IDS_NOTE };
+  const versions = await workflowVersions(wf.workflow_id);
+  // The live version is the newest published one; an unreadable history leaves it unknown.
+  const live = versions && (versions.find(isPublishedVersion) ?? null);
+
+  return { ...labelWorkflowVersion(wf, live), ...pendingDraft(wf.uuid, versions), ids_note: WORKFLOW_IDS_NOTE };
 }
 
 /**

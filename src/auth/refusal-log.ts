@@ -9,7 +9,7 @@
  *
  * Why: the hosted endpoint refuses a connection with 401 (no credential), 401 (a credential the auth
  * service did not accept), 403 (an API key on a profile endpoint), 405 (a reachability probe with GET),
- * 406 (an Accept header the transport cannot answer) or 500 (the auth service did not answer). Until
+ * 406 (an Accept header the transport cannot answer) or 503 (the auth service did not answer). Until
  * now every one of those was answered silently, so a report like "the Claude connector says it could
  * not verify the server" left nothing behind on this side: an auth service refusing every credential
  * and Anthropic's egress never arriving produced the same, empty log — and so did a request that
@@ -29,6 +29,7 @@
 import type { Request, Response } from "express";
 
 import { UnsupportedCredentialError } from "./accepted-credentials";
+import { AuthServiceUnavailableError } from "./auth-unavailable";
 
 /** Which request header carried the caller's credential, as it arrived (before any rewrite). */
 export type CredentialHeader = "none" | "authorization" | "x-api-key" | "both";
@@ -44,6 +45,9 @@ export type RefusalReason =
   | "unsupported_method"
   | "not_acceptable"
   | "bad_request"
+  // The auth service did not answer token verification (auth-unavailable.ts): 503, retryable, and
+  // countable apart from this server's own faults.
+  | "auth_unavailable"
   | "server_error";
 
 /** Why a request got no answer: the connection ended before the response did. */
@@ -120,7 +124,9 @@ export function refusalReasonOf(status: number, credential: CredentialHeader): R
 export function noteRefusalReason(req: Request, error: unknown): void {
   const caller = callers.get(req);
 
-  if (caller && error instanceof UnsupportedCredentialError) caller.reason = "unsupported_credential";
+  if (!caller) return;
+  if (error instanceof UnsupportedCredentialError) caller.reason = "unsupported_credential";
+  else if (error instanceof AuthServiceUnavailableError) caller.reason = "auth_unavailable";
 }
 
 /**
@@ -168,6 +174,9 @@ export function watchHostedRequest(req: Request, res: Response, path: string): v
   res.on("close", () => (res.writableFinished ? logStatus() : logNoAnswer()));
 }
 
+/** The status each verifier-noted reason is answered with. */
+const NOTED_REASON_STATUS: Partial<Record<RefusalReason, number>> = { unsupported_credential: 401, auth_unavailable: 503 };
+
 /**
  * Log one refused hosted request. Silent for anything that was not a refusal: a 404 from an
  * unrelated path and every success stay out of the log.
@@ -176,8 +185,10 @@ export function logRefusedHostedRequest(req: Request, path: string, status: numb
   const caller = callers.get(req);
 
   if (!caller) return;
-  // A noted reason is the verifier's own words for a 401; for any other status the answer decides.
-  const reason = (status === 401 ? caller.reason : undefined) ?? refusalReasonOf(status, caller.credential);
+  // A noted reason is the verifier's own words, kept only for the status that reason is answered
+  // with; for any other status the answer decides.
+  const noted = caller.reason && NOTED_REASON_STATUS[caller.reason] === status ? caller.reason : undefined;
+  const reason = noted ?? refusalReasonOf(status, caller.credential);
   if (!reason) return;
   emit({
     level: "warn",

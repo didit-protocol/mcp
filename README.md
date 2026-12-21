@@ -1006,7 +1006,8 @@ The hosted server writes one line to stderr for a request it refused, and one fo
 | `unsupported_method` | 405 | A reachability probe with a method the transport does not serve (a `GET`). |
 | `not_acceptable` | 406 | An `Accept` header the transport cannot answer. |
 | `bad_request` | 400, 413, 415 | A body the JSON parser rejected, one over the size limit, or one in a charset it cannot read. |
-| `server_error` | 5xx | The auth service did not answer. Retryable, and not a verdict on the credential. |
+| `auth_unavailable` | 503 | Both token verification attempts failed (timeout, network error, 5xx or 429). The server sends `Retry-After: 5` without a sign-in challenge. Retry the same request after five seconds. |
+| `server_error` | 5xx | Any other failure in this server before the request reached a tool. |
 
 `<kind>` is which header carried the credential - `none`, `authorization`, `x-api-key` or `both` - never the credential itself. No line carries a token, a key, a query string or a path with ids in it: the path it keeps as a field is cut at 64 characters.
 

@@ -41,7 +41,8 @@ test("an auth service that keeps failing is a server error, never an invalid tok
   const calls = auth([json({}, 503), new Error("ECONNRESET")]);
 
   await assert.rejects(new IntrospectionTokenVerifier().verifyAccessToken(TOKEN), (error) => {
-    assert.equal(error.constructor.name, "ServerError");
+    assert.equal(error.constructor.name, "AuthServiceUnavailableError");
+    assert.equal(error.errorCode, "server_error", "still a ServerError for a tool call that re-checks access");
     assert.match(error.message, /Token introspection unavailable/);
     return true;
   });
@@ -68,7 +69,8 @@ test("a throttled auth service (429) is retried and then a server error, not an 
   const calls = auth([json({ detail: "slow down" }, 429), json({ detail: "slow down" }, 429)]);
 
   await assert.rejects(new IntrospectionTokenVerifier().verifyAccessToken(TOKEN), (error) => {
-    assert.equal(error.constructor.name, "ServerError");
+    assert.equal(error.constructor.name, "AuthServiceUnavailableError");
+    assert.equal(error.errorCode, "server_error", "still a ServerError for a tool call that re-checks access");
     return true;
   });
   assert.equal(calls(), 2);

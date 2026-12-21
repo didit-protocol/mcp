@@ -9,11 +9,14 @@ import {
 } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import type { OAuthMetadata } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 
 import { createServer } from "./index";
 import { refuseLocalFileReads } from "./security";
 import { compressResponses } from "./compress";
 import { apiKeyScopeOf } from "./api-key-connection";
+import { AuthServiceUnavailableError, sendAuthUnavailable } from "./auth/auth-unavailable";
 import { noteRefusalReason, noteRequestCredentials, watchHostedRequest } from "./auth/refusal-log";
 import { answerFormatFor, isBrowserNavigation, namesMcpMediaType } from "./accept";
 import { defaultToolsets, selectionFromRequest } from "./toolsets";
@@ -238,7 +241,7 @@ export async function createHttpApp(): Promise<express.Express> {
       "Access-Control-Allow-Headers",
       "Authorization, Content-Type, mcp-protocol-version, mcp-session-id, mcp-method, mcp-name, last-event-id, x-mcp-toolsets, x-mcp-readonly, x-mcp-skills, x-api-key",
     );
-    res.setHeader("Access-Control-Expose-Headers", "mcp-session-id, WWW-Authenticate");
+    res.setHeader("Access-Control-Expose-Headers", "mcp-session-id, WWW-Authenticate, Retry-After");
     res.setHeader("Access-Control-Max-Age", "86400");
     if (req.method === "OPTIONS") {
       res.status(204).end();
@@ -347,26 +350,32 @@ export async function createHttpApp(): Promise<express.Express> {
   };
 
   for (const endpoint of endpoints) {
-    // Emits 401 + WWW-Authenticate (pointing at this resource's protected-resource metadata)
-    // for unauthenticated calls, and populates req.auth on success.
-    //
-    // Built per request only so the refusal line can be told what a 401 meant: the
-    // verifier has no request of its own, and the status alone cannot distinguish an expired token
-    // from a credential this server does not accept at all. Nothing else is per request.
-    const bearerAuthFor = (req: express.Request) =>
-      requireBearerAuth({
+    // The SDK turns all verifier server errors into HTTP 500. Verify once before handing it
+    // the result so we can answer transient failures here and keep the SDK's normal challenges.
+    const bearerAuthFor: express.RequestHandler = async (req, res, next) => {
+      const [type, token] = (req.headers.authorization ?? "").split(" ");
+      let verdict: Promise<AuthInfo> | undefined;
+      if (type?.toLowerCase() === "bearer" && token) {
+        verdict = verifier.verifyAccessToken(token);
+        try {
+          await verdict;
+        } catch (error) {
+          noteRefusalReason(req, error);
+          if (error instanceof AuthServiceUnavailableError) return sendAuthUnavailable(res);
+        }
+      }
+
+      return requireBearerAuth({
         verifier: {
-          verifyAccessToken: async (token: string) => {
-            try {
-              return await verifier.verifyAccessToken(token);
-            } catch (error) {
-              noteRefusalReason(req, error);
-              throw error;
-            }
+          verifyAccessToken: async (presented: string) => {
+            // If SDK parsing changes, never reuse another token's result or bypass error handling.
+            if (!verdict || presented !== token) throw new InvalidTokenError("Invalid Authorization header format");
+            return verdict;
           },
         },
         resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(endpoint.resourceUrl),
-      });
+      })(req, res, next);
+    };
 
     // Mixed auth (config.ts MCP_PUBLIC_DISCOVERY, off by default): let the protocol-negotiation
     // methods through without a Bearer and require one for everything else. A client cannot know
@@ -388,7 +397,7 @@ export async function createHttpApp(): Promise<express.Express> {
         req.headers.authorization = `Bearer ${apiKey.trim()}`;
       }
 
-      return bearerAuthFor(req)(req, res, next);
+      return bearerAuthFor(req, res, next);
     };
     // API keys connect to the full catalog only. A reduced profile is a reviewed app with its own
     // sign-in (the ChatGPT app), and its data boundary is defined for a person's connection.

@@ -17,7 +17,7 @@ import {
   unconfirmedSettingsNote,
   UNVERIFIED_SETTINGS_NOTE,
 } from "./feature-config";
-import { storedWorkflowGraph, WORKFLOW_IDS_NOTE } from "./settings";
+import { pendingDraftOf, storedWorkflowGraph, WORKFLOW_IDS_NOTE } from "./settings";
 
 // Node/graph ("branching") workflows. The console drives these through dedicated endpoints on
 // the verification-settings resource — the flat `features: [...]` list the older workflow tools
@@ -369,16 +369,19 @@ export async function getWorkflowGraph(
   includeConfig = false,
 ): Promise<any> {
   return inScope(workflowId, scope, async (wf) => {
-    const [res, returned_data] = await Promise.all([
+    const [res, returned_data, draft] = await Promise.all([
       apiRequest(orgAppPath(`/verification-settings/${pathSegment(wf.uuid, "workflow_id")}/workflow-graph/`)),
       returnedData(wf),
+      pendingDraftOf(wf),
     ]);
     if (!res || typeof res !== "object") return res;
     const age_assurance = ageAssurance(res.graph);
 
-    if (includeConfig || !res.graph) return { ...res, returned_data, age_assurance };
+    // The draft goes first: a large graph is cut from the end.
+    if (includeConfig || !res.graph) return { ...draft, ...res, returned_data, age_assurance };
 
     return {
+      ...draft,
       ...res,
       returned_data,
       age_assurance,

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { authFetch, keepAliveFetch } from "./auth-fetch";
 import { DiditError, isRoleRefusal, parseErrorBody, statusToCode, statusToHint, resolveFileSource, pathSegment, setHostedCallProbe } from "./security";
-import type { FileSource } from "./security";
+import type { FileSource, DiditErrorShape } from "./security";
 import type { ApiKeyScope } from "./api-key-connection";
 import type { LiveAccessReader } from "./live-access";
 import type { OrganizationAccess } from "./permissions";
@@ -441,6 +441,9 @@ export async function apiRequest(path: string, opts: ApiRequestOptions = {}): Pr
   }
 
   if (!res.ok) {
+    // Staff security limits (429 staff_budget_exceeded, 403 staff_frozen): final answers, never retried.
+    const staffLimit = staffSecurityRefusal(res.status, body);
+    if (staffLimit) throw new DiditError(staffLimit);
     const parsed = parseErrorBody(body);
     const retryAfter = retryAfterSeconds(res.headers.get("retry-after")) ?? retryAfterSeconds(body?.retry_after);
     throw new DiditError({
@@ -457,6 +460,40 @@ export async function apiRequest(path: string, opts: ApiRequestOptions = {}): Pr
   }
 
   return body;
+}
+
+/**
+ * The backend's staff security refusals, as final (non-retryable) errors:
+ * - 429 `staff_budget_exceeded`: the daily session or organization lookup limit is reached;
+ * - 403 `staff_frozen`: the staff account is suspended pending a security review.
+ * The machine code is read from `code`, `error` or `detail.code`. No `retry_after` is surfaced, and
+ * the message says not to retry, so an agent does not loop on a limit that will not lift in minutes.
+ */
+export function staffSecurityRefusal(status: number, body: any): DiditErrorShape | undefined {
+  if (status !== 429 && status !== 403) return undefined;
+  const detail = body && typeof body === "object" ? body.detail : undefined;
+  const codes = [body?.code, body?.error, detail && typeof detail === "object" ? detail.code : undefined];
+  const code = codes.find((c) => c === "staff_budget_exceeded" || c === "staff_frozen");
+  if (code === "staff_budget_exceeded" && status === 429) {
+    return {
+      code: "staff_budget_exceeded",
+      message: "The daily staff lookup limit (sessions or organizations) has been reached for this account. This is a security limit, not a transient error.",
+      hint: "Do NOT retry: more calls will be refused until the daily budget resets. Tell the person the limit was reached and continue tomorrow, or ask a Didit security owner for a review.",
+      status,
+      backend_code: "staff_budget_exceeded",
+    };
+  }
+  if (code === "staff_frozen" && status === 403) {
+    return {
+      code: "staff_frozen",
+      message: "This staff account is suspended pending a security review, so every staff tool is refused.",
+      hint: "Do NOT retry: no staff call will succeed until the suspension is lifted. Tell the person to contact Didit security.",
+      status,
+      backend_code: "staff_frozen",
+      role_refusal: false,
+    };
+  }
+  return undefined;
 }
 
 /**
