@@ -1,5 +1,5 @@
 {
-  "checksum": "sha256:5f0e902b9e1eae653c27f960b715308c18769936fe6a444a4e4305aee12f88f9",
+  "checksum": "sha256:7e34791df706d11e505d104dca9af3445d5fa693256bc292cb8b34ac927dd69d",
   "features": {
     "AGE_ESTIMATION": {
       "description": "Configuration for Age Estimation feature.",
@@ -427,6 +427,12 @@
           "type": "boolean"
         },
         "fallback_to_native": {
+          "nullable": true,
+          "required": false,
+          "type": "boolean"
+        },
+        "is_aml_adverse_media_enabled": {
+          "description": "Also search adverse media (negative news) during the screening. On by default. When off, the screening searches sanctions, PEP and warning lists only, on KYC and KYB workflows alike. It applies to the screening the session runs.",
           "nullable": true,
           "required": false,
           "type": "boolean"
@@ -1942,7 +1948,7 @@
           "type": "string"
         },
         "face_match_not_computed_action": {
-          "description": "Verdict when the face match could not be computed (FACE_MATCH_NOT_COMPUTED): no face in the reference portrait, no score from the primary comparison, or a similarity only the secondary comparison produced, above the review threshold. That secondary similarity is not calibrated to the face match thresholds, so it never approves on its own. A pair the primary comparison judged two different people is not this case: it is a low similarity (LOW_FACE_MATCH_SIMILARITY) at any threshold. Defaults to REVIEW.",
+          "description": "Verdict when no face-match score could be produced (missing portrait or selfie).",
           "enum": [
             "DECLINE",
             "REVIEW"
@@ -4065,6 +4071,17 @@
           "required": false,
           "type": "integer"
         },
+        "document_not_fully_visible_action": {
+          "description": "Verdict when the document is cut off by the frame on the final capture attempt.",
+          "enum": [
+            "DECLINE",
+            "REVIEW",
+            "NO_ACTION"
+          ],
+          "nullable": true,
+          "required": false,
+          "type": "string"
+        },
         "document_or_personal_number_format_mismatch_action": {
           "description": "Verdict when the document or personal number does not match the country's expected format.",
           "enum": [
@@ -4123,7 +4140,7 @@
           "type": "integer"
         },
         "document_selfie_portrait_match_not_computed_action": {
-          "description": "Verdict when document selfie matching is enabled and the primary comparison was inconclusive on either capture, with only a fallback score above the review threshold. Also applies when the client reports front_camera_image_unavailable and neither side produced a score. A missing frame alone does not trigger this action. Defaults to REVIEW and also accepts DECLINE.",
+          "description": "Verdict when is_document_selfie_portrait_match_enabled is on but the client scanning the document reported that it captured no front-camera image (front_camera_image_unavailable is true) and neither side of the document produced a selfie-to-portrait score, so the comparison never ran. Defaults to REVIEW: an absent comparison is not a passed one. Set DECLINE for an application that treats the missing mandatory check as a failed one. A missing frame alone never raises it: gallery uploads and the standalone ID verification API do not report the flag, so the risk does not apply to them.",
           "enum": [
             "DECLINE",
             "REVIEW"
@@ -4241,7 +4258,7 @@
           "type": "integer"
         },
         "image_capture_methods_allowed": {
-          "description": "Capture methods the end user may use for the document photo. Declared as a list of free strings, so the vocabulary is not in the field itself: CAMERA_SCAN (live capture) and UPLOAD (pick an existing file). A missing or empty list means CAMERA_SCAN only, except that a missing list on an account whose default excludes CAMERA_SCAN keeps that account default.",
+          "description": "Capture methods the end user may use for the document photo. Declared as a list of free strings, so the vocabulary is not in the field itself: CAMERA_SCAN (live capture) and UPLOAD (pick an existing file). A missing list uses the workflow's own image_capture_methods_allowed; an empty list means CAMERA_SCAN only.",
           "example": [
             "CAMERA_SCAN"
           ],
@@ -4730,7 +4747,7 @@
           "type": "string"
         },
         "phone_verification_countries": {
-          "description": "Which countries and delivery channels the one-time code may be sent through. It is a WHITELIST: a country absent from the map is not offered at all, and a channel absent from a listed country is skipped. `max_retries` overrides the node-level retry cap for that one channel. A bare boolean is the legacy form and still means enabled/disabled with the node-level cap.",
+          "description": "Which countries and delivery channels the one-time code may be sent through. It is a WHITELIST: a country absent from the map is not offered at all, and a code channel absent from a listed country is skipped. `max_retries` overrides the node-level retry cap for that one channel. A bare boolean is the legacy form and still means enabled/disabled with the node-level cap. `silent` (the mobile operator confirms the number with no code, where Didit offers it) is the one exception to the whitelist: absent from a listed country, it runs first wherever Didit covers the number, and falls back to the country's enabled code channels in their order. To keep a country code-only, list `silent` disabled (`false`, stored as `{\"enabled\": false}`); that opt-out is kept for a country with code channels even where silent is not offered yet, so it holds once it is.",
           "example": {
             "ES": {
               "sms": {
@@ -4741,7 +4758,7 @@
           },
           "nullable": true,
           "required": false,
-          "shape": "{\"<ISO2>\": {\"<channel: sms|whatsapp|telegram|rcs|viber|zalo>\": {\"enabled\": true|false, \"max_retries\": <int>} | true|false}}",
+          "shape": "{\"<ISO2>\": {\"<channel: sms|whatsapp|telegram|voice|rcs|viber|zalo|silent>\": {\"enabled\": true|false, \"max_retries\": <int>} | true|false}}",
           "type": "json"
         },
         "provider_key": {
@@ -5179,6 +5196,14 @@
     "SIGNATURE": {
       "description": "",
       "fields": {
+        "signature_completed_bcc": {
+          "default": [],
+          "description": "Up to 5 addresses that each receive the co-signed PDF and its evidence once every co-signer signed, one email per address.",
+          "nullable": false,
+          "required": false,
+          "shape": "[\"email\"]",
+          "type": "json"
+        },
         "signature_consent_per_document": {
           "default": true,
           "nullable": false,
@@ -5323,6 +5348,13 @@
           "required": false,
           "type": "boolean"
         },
+        "signature_send_invite_email": {
+          "default": false,
+          "description": "Email each co-signer their signing link when it is their turn (`sign.send_email` overrides it per session).",
+          "nullable": false,
+          "required": false,
+          "type": "boolean"
+        },
         "signature_signer": {
           "default": "verified_person",
           "enum": [
@@ -5333,6 +5365,36 @@
           "nullable": false,
           "required": false,
           "type": "string"
+        },
+        "signature_signer_mode": {
+          "default": "single",
+          "description": "`single` (default): one signer, as `signature_signer` says. `multiple`: several co-signers sign the same documents, each on their own signing link (`sign.signers` on session creation, or the roles' defaults); only valid with `signature_level: simple` and `signature_signer: verified_person`.",
+          "enum": [
+            "single",
+            "multiple"
+          ],
+          "nullable": false,
+          "required": false,
+          "type": "string"
+        },
+        "signature_signer_order": {
+          "default": "sequential",
+          "description": "With `multiple` signers: `sequential` (default) makes each co-signer sign the previous one's signed copy in order; `parallel` lets them sign in any order. Either way one co-signed PDF results.",
+          "enum": [
+            "sequential",
+            "parallel"
+          ],
+          "nullable": false,
+          "required": false,
+          "type": "string"
+        },
+        "signature_signer_roles": {
+          "default": [],
+          "description": "The co-signer roles of a `multiple` step, in signing order (at most 10, unique keys). A document's field with `role` set to a key is filled by that co-signer; a role with `default_email` is invited there when the session names no signer for it.",
+          "nullable": false,
+          "required": false,
+          "shape": "[{\"key\":\"^[a-z][a-z0-9_]{0,31}$\", \"label\":\"string\", \"order\":1, \"default_email\"?:\"email\", \"default_name\"?:\"string\"}]",
+          "type": "json"
         },
         "status_rules": {
           "items": {

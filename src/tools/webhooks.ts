@@ -13,7 +13,8 @@ import { DiditError, redactWebhookDestination, redactCollection, assertSafeWebho
 const WEBHOOK_EVENTS = [
   "status.updated", "data.updated", "user.status.updated", "user.data.updated", "business.status.updated",
   "business.data.updated", "activity.created", "transaction.created", "transaction.status.updated",
-  "travel_rule.status.updated", "message.status.updated", "message.received", "contact.consent.updated",
+  "travel_rule.status.updated", "wallet.alert.triggered", "message.status.updated", "message.received",
+  "contact.consent.updated",
   "workflow.compliance_changed", "transaction_rule_suggestions.created", "investigator.report.ready",
   "investigator.decision.automated", "investigator.decision.overridden", "investigator.question.raised",
   "investigator.automation.paused", "investigator.rfi.answered", "investigator.rfi.overdue",

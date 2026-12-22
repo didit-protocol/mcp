@@ -108,9 +108,8 @@ function renderConstraint(field: FeatureConfigField): string {
  *
  * Every key is listed - a key an agent cannot see is a key it cannot set, which
  * is the whole of an internal issue - but the repetition is squeezed out: shaped JSON
- * blobs get their shape and an example, keys sharing a closed vocabulary are
- * grouped under it once, and plain numeric/flag keys are listed with their
- * bounds. Meaning-prose stays in the artifact and is one
+ * blobs get their shape and an example, keys sharing a vocabulary or type and bounds
+ * are grouped under that constraint once. Meaning-prose stays in the artifact and is one
  * `didit_workflow_get_feature_config_schema` call away.
  */
 export function renderFeatureDetail(feature: string): string {
@@ -118,31 +117,27 @@ export function renderFeatureDetail(feature: string): string {
   if (!entry) return "";
 
   const shaped: string[] = [];
-  const byVocabulary = new Map<string, string[]>();
-  const plain: string[] = [];
+  const byConstraint = new Map<string, string[]>();
 
   for (const [key, field] of Object.entries(entry.fields).sort(([a], [b]) => a.localeCompare(b))) {
     if (UNIVERSAL_KEYS.has(key)) continue;
     if (field.shape) {
       const example = field.example !== undefined ? ` e.g. ${JSON.stringify(field.example)}` : "";
       shaped.push(`${key}: ${field.shape}${example}`);
-    } else if (field.enum) {
-      const vocabulary = canonicalVocabulary(field.enum);
-      const group = byVocabulary.get(vocabulary) ?? [];
-      group.push(key);
-      byVocabulary.set(vocabulary, group);
     } else {
-      plain.push(`${key} (${renderConstraint(field)})`);
+      const constraint = renderConstraint(field);
+      const group = byConstraint.get(constraint) ?? [];
+      group.push(key);
+      byConstraint.set(constraint, group);
     }
   }
 
   const parts: string[] = [];
   for (const shape of shaped) parts.push(shape);
-  for (const [vocabulary, keys] of byVocabulary) parts.push(`${vocabulary} — ${keys.join(", ")}`);
-  if (plain.length) parts.push(plain.join(", "));
+  for (const [constraint, keys] of byConstraint) parts.push(`${constraint}: ${keys.join(", ")}`);
 
   const header = entry.notes ? `${feature} — ${entry.notes}` : feature;
-  return parts.length ? `${header}\n  • ${parts.join("\n  • ")}` : `${header}\n  • (no config keys)`;
+  return parts.length ? `${header}\n- ${parts.join("\n- ")}` : `${header}\n- (no config keys)`;
 }
 
 /**
@@ -181,7 +176,7 @@ export function renderFeatureItemReference(): string {
     `Feature-specific settings, generated from the backend serializers (contract ${FEATURE_CONFIG_CHECKSUM}); ` +
     `a key outside the contract is dropped silently by the API. Features: ${WORKFLOW_FEATURES.join(", ")}. ` +
     `Call didit_workflow_get_feature_config_schema for a feature's full key list, types and meaning. ` +
-    `The keys whose value cannot be guessed:\n  • ${shaped.join("\n  • ")}`
+    `The keys whose value cannot be guessed:\n- ${shaped.join("\n- ")}`
   );
 }
 

@@ -35,8 +35,24 @@ test("a destination names the events it receives: none named would receive none"
   const { def } = TOOLS.get("didit_webhook_create");
   const events = def.inputSchema.properties.subscribed_events;
   assert.ok(def.inputSchema.required.includes("subscribed_events"));
-  assert.equal(events.items.enum.length, 51);
-  assert.ok(["status.updated", "transaction.created", "investigator.report.ready", "bank.link.completed", "auth.login"].every((event) => events.items.enum.includes(event)));
+  // Every event service-didit-verification's WebhookTypeChoices accepts, in its order: a missing, extra or renamed
+  // event fails here.
+  assert.deepEqual(events.items.enum, [
+    "status.updated", "data.updated", "user.status.updated", "user.data.updated", "business.status.updated",
+    "business.data.updated", "activity.created", "transaction.created", "transaction.status.updated",
+    "travel_rule.status.updated", "wallet.alert.triggered", "message.status.updated", "message.received",
+    "contact.consent.updated", "workflow.compliance_changed", "transaction_rule_suggestions.created",
+    "investigator.report.ready", "investigator.decision.automated", "investigator.decision.overridden",
+    "investigator.question.raised", "investigator.automation.paused", "investigator.rfi.answered",
+    "investigator.rfi.overdue", "investigator.decision.contested", "investigator.drift.detected",
+    "investigator.qa.failed", "investigator.external.report.ready", "investigator.sla.breached",
+    "bank.link.completed", "bank.link.cancelled", "bank.link.expired", "bank.link.failed", "bank.connection.created",
+    "bank.connection.updated", "bank.connection.consent_expiring", "bank.connection.renewal_required",
+    "bank.connection.renewed", "bank.connection.revoked", "bank.connection.deleted",
+    "bank.connection.history_complete", "bank.data.updated", "bank.sync.completed", "bank.sync.failed",
+    "bank.sync.recovered", "auth.signup", "auth.login", "auth.login_failed", "auth.password_reset_requested",
+    "auth.password_reset_completed", "auth.mfa_changed", "auth.new_device", "auth.account_locked",
+  ]);
   assert.doesNotMatch(JSON.stringify(def), /receive all/i);
   // The list is stated once: update points at it.
   const update = TOOLS.get("didit_webhook_update").def.inputSchema.properties.subscribed_events;

@@ -305,12 +305,27 @@ test("PROOF_OF_ADDRESS advertises each document's age_months, with an example th
   assert.deepEqual(served, field);
 });
 
-test("OCR's image_capture_methods_allowed says an empty list means camera scan only", async () => {
+test("SIGNATURE advertises co-signer settings with their constraints", async () => {
+  const tools = await listAdvertisedTools();
+  const graph = tools.find((tool) => tool.name === "didit_workflow_set_graph");
+  const text = graph.inputSchema.properties.graph.description;
+  assert.match(text, /'multiple'\|'single': signature_signer_mode/);
+  assert.match(text, /'parallel'\|'sequential': signature_signer_order/);
+  assert.match(text, /boolean: [^\n]*signature_send_invite_email/);
+  assert.match(text, /integer >=1 <=30: signature_link_validity_days/);
+  for (const key of ["signature_signer_roles", "signature_completed_bcc"]) {
+    const field = FEATURE_CONFIG_SCHEMA.features.SIGNATURE.fields[key];
+    assert.ok(text.includes(`${key}: ${field.shape}`), REFRESH);
+  }
+});
+
+test("OCR distinguishes omitted capture methods from an empty list", async () => {
   // service-didit-verification#3984: an OCR step with an empty capture-method list used
   // to fall back to the account default, which allows UPLOAD, so a "camera scan only" workflow still
   // let people upload a gallery photo. The backend now reads an empty list as CAMERA_SCAN only. The
   // old description ("falls back to the account default") would have an agent set [] to mean "any".
   const field = FEATURE_CONFIG_SCHEMA.features.OCR.fields.image_capture_methods_allowed;
+  assert.match(field.description, /missing list uses the workflow's own image_capture_methods_allowed/, REFRESH);
   assert.match(field.description, /empty list means CAMERA_SCAN only/, `stale capture-method meaning. ${REFRESH}`);
   assert.doesNotMatch(field.description, /An empty list falls back to the account default/, REFRESH);
 

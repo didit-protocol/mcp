@@ -423,7 +423,7 @@ A key that is not listed here is not part of the contract and is dropped silentl
 
 <!-- BEGIN GENERATED FEATURE CONFIG REFERENCE -->
 
-_Generated from `schema/feature-config-schema.json` (contract `sha256:5f0e902b9e1eae653c27f960b715308c18769936fe6a444a4e4305aee12f88f9`, schema version 1), which is a copy of the artifact `service-didit-verification` generates from its feature-config serializers. Do not edit by hand — run `npm run schema:readme`._
+_Generated from `schema/feature-config-schema.json` (contract `sha256:7e34791df706d11e505d104dca9af3445d5fa693256bc292cb8b34ac927dd69d`, schema version 1), which is a copy of the artifact `service-didit-verification` generates from its feature-config serializers. Do not edit by hand — run `npm run schema:readme`._
 
 ### AGE_ESTIMATION
 
@@ -482,6 +482,7 @@ Configuration for AML feature (used for both KYC AML and KYB Company AML).
 | `case_blueprint` | uuid \| null | uuid | Which case blueprint the automatically-created case is built from. Only meaningful with `create_cases_on_hit`; the account default is used when unset. |
 | `create_cases_on_hit` | boolean \| null | boolean | Open a case automatically when the screening returns a hit, instead of leaving the hit to be triaged from the session. Off by default. |
 | `fallback_to_native` | boolean \| null | boolean |  |
+| `is_aml_adverse_media_enabled` | boolean \| null | boolean | Also search adverse media (negative news) during the screening. On by default. When off, the screening searches sanctions, PEP and warning lists only, on KYC and KYB workflows alike. It applies to the screening the session runs. |
 | `is_aml_ongoing_monitoring_enabled` | boolean \| null | boolean | Keep screening the PERSON after the session is approved, raising a new hit when they later appear on a watchlist. Off by default. |
 | `kyb_company_aml_country_weight` | integer \| null | integer >=0 <=100 |  |
 | `kyb_company_aml_dob_weight` | integer \| null | integer >=0 <=100 |  |
@@ -638,7 +639,7 @@ Configuration for Face Match feature.
 | `face_match_frame_injection_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the camera that captured this step's selfie shows signs of injected frames (FRAME_INJECTION_SUSPECTED, and INJECTION_ATTACK_DETECTED when the injection is proven). It applies when the Face Match step captures the selfie itself; a selfie taken by a Liveness step follows that step's frame_injection_action. Defaults to NO_ACTION. |
 | `face_match_max_attempts` | integer \| null | integer >=1 <=3 |  |
 | `face_match_mouth_covered_action` | string | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when calibrated evidence says the mouth region is covered in the selfie. NO_ACTION records evidence without changing Face Match; REVIEW sends Face Match to review; DECLINE declines it. The signal remains shadow-only until the region reports calibrated=true. |
-| `face_match_not_computed_action` | string \| null | 'REVIEW'\|'DECLINE' | Verdict when the face match could not be computed (FACE_MATCH_NOT_COMPUTED): no face in the reference portrait, no score from the primary comparison, or a similarity only the secondary comparison produced, above the review threshold. That secondary similarity is not calibrated to the face match thresholds, so it never approves on its own. A pair the primary comparison judged two different people is not this case: it is a low similarity (LOW_FACE_MATCH_SIMILARITY) at any threshold. Defaults to REVIEW. |
+| `face_match_not_computed_action` | string \| null | 'REVIEW'\|'DECLINE' | Verdict when no face-match score could be produced (missing portrait or selfie). |
 | `face_match_score_decline_threshold` | integer \| null | integer >=0 <=100 |  |
 | `face_match_score_review_threshold` | integer \| null | integer >=0 <=100 |  |
 | `status_rules` | array | array |  |
@@ -857,13 +858,14 @@ Configuration for OCR/ID Verification feature.
 | `document_liveness_printed_copy_review_threshold` | integer \| null | integer >=0 <=100 |  |
 | `document_liveness_screen_replay_decline_threshold` | integer \| null | integer >=0 <=100 |  |
 | `document_liveness_screen_replay_review_threshold` | integer \| null | integer >=0 <=100 |  |
+| `document_not_fully_visible_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the document is cut off by the frame on the final capture attempt. |
 | `document_or_personal_number_format_mismatch_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the document or personal number does not match the country's expected format. |
 | `document_selfie_duplicated_face_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the document-capture selfie matches, or possibly matches, the face of a user already verified in this application. |
 | `document_selfie_duplicated_face_document_mismatch_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the document-capture selfie matches a user already verified with a different date of birth. Another document of the same person (a passport after an identity card, a renewal, a document of a second country) is not flagged. Can only escalate document_selfie_duplicated_face_action. |
 | `document_selfie_duplicated_face_name_mismatch_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the document-capture selfie matches a user already verified under a different name. Can only escalate document_selfie_duplicated_face_action. |
 | `document_selfie_face_search_enabled` | boolean \| null | boolean | Run the 1:N Face Search on the selfie taken during document capture (needs is_document_selfie_portrait_match_enabled): match it against the face blocklist and previously verified users. The selfie is a probe only, its template is never stored. On by default. Off skips the search and leaves the document-selfie duplicate-face actions with nothing to act on; face_search_enabled off on the LIVENESS step skips it too, since that opt-out covers every selfie of the session. |
 | `document_selfie_portrait_match_decline_threshold` | integer \| null | integer >=0 <=100 |  |
-| `document_selfie_portrait_match_not_computed_action` | string \| null | 'REVIEW'\|'DECLINE' | Verdict when document selfie matching is enabled and the primary comparison was inconclusive on either capture, with only a fallback score above the review threshold. Also applies when the client reports front_camera_image_unavailable and neither side produced a score. A missing frame alone does not trigger this action. Defaults to REVIEW and also accepts DECLINE. |
+| `document_selfie_portrait_match_not_computed_action` | string \| null | 'REVIEW'\|'DECLINE' | Verdict when is_document_selfie_portrait_match_enabled is on but the client scanning the document reported that it captured no front-camera image (front_camera_image_unavailable is true) and neither side of the document produced a selfie-to-portrait score, so the comparison never ran. Defaults to REVIEW: an absent comparison is not a passed one. Set DECLINE for an application that treats the missing mandatory check as a failed one. A missing frame alone never raises it: gallery uploads and the standalone ID verification API do not report the flag, so the risk does not apply to them. |
 | `document_selfie_portrait_match_review_threshold` | integer \| null | integer >=0 <=100 |  |
 | `document_without_portrait_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the scanned document family carries no portrait on any side. Node-config only - there is no account-level setting; the runtime default is REVIEW. |
 | `documents_allowed` | json \| null | {"<ISO3>": {"<DOC_CODE>": {"enabled": 0\|1, "sides"?: 1\|2, "subtypes"?: ["<SUBTYPE_CODE>", ...]}}} | Which identity documents are accepted, per issuing country. Omit the key entirely to accept the full catalog; an empty object means the same thing. At least one document must end up enabled or the save is rejected. |
@@ -875,7 +877,7 @@ Configuration for OCR/ID Verification feature.
 | `id_verification_injection_attack_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the document (or the ID-lookup selfie) was injected rather than captured by the device's own camera (INJECTION_ATTACK_DETECTED): a software virtual camera, a camera feed generated by the page or by browser automation, a hooked camera, or an instrumentation tool attached to the app. Defaults to DECLINE: each of these proves the frames did not come from the device's own camera. Heuristic capture signals (FRAME_INJECTION_SUSPECTED and the others) are not covered here: id_verification_frame_injection_action decides those. |
 | `id_verification_max_retry_attempts` | integer \| null | integer >=2 <=5 |  |
 | `id_verification_name_match_score_threshold` | integer \| null | integer >=0 <=100 |  |
-| `image_capture_methods_allowed` | array \| null | ["CAMERA_SCAN" \| "UPLOAD", ...] | Capture methods the end user may use for the document photo. Declared as a list of free strings, so the vocabulary is not in the field itself: CAMERA_SCAN (live capture) and UPLOAD (pick an existing file). A missing or empty list means CAMERA_SCAN only, except that a missing list on an account whose default excludes CAMERA_SCAN keeps that account default. |
+| `image_capture_methods_allowed` | array \| null | ["CAMERA_SCAN" \| "UPLOAD", ...] | Capture methods the end user may use for the document photo. Declared as a list of free strings, so the vocabulary is not in the field itself: CAMERA_SCAN (live capture) and UPLOAD (pick an existing file). A missing list uses the workflow's own image_capture_methods_allowed; an empty list means CAMERA_SCAN only. |
 | `image_quality_too_low_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when overall document image quality is below the bar. |
 | `image_too_blurry_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the captured document image is too blurry to trust. |
 | `image_too_bright_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the captured document image is overexposed. |
@@ -922,7 +924,7 @@ Configuration for Phone Verification feature.
 | `phone_social_enabled` | boolean \| null | boolean |  |
 | `phone_trust_index_threshold` | integer \| null | integer >=0 <=100 |  |
 | `phone_type_risk_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the line type itself is considered risky. |
-| `phone_verification_countries` | json \| null | {"<ISO2>": {"<channel: sms\|whatsapp\|telegram\|rcs\|viber\|zalo>": {"enabled": true\|false, "max_retries": <int>} \| true\|false}} | Which countries and delivery channels the one-time code may be sent through. It is a WHITELIST: a country absent from the map is not offered at all, and a channel absent from a listed country is skipped. `max_retries` overrides the node-level retry cap for that one channel. A bare boolean is the legacy form and still means enabled/disabled with the node-level cap. |
+| `phone_verification_countries` | json \| null | {"<ISO2>": {"<channel: sms\|whatsapp\|telegram\|voice\|rcs\|viber\|zalo\|silent>": {"enabled": true\|false, "max_retries": <int>} \| true\|false}} | Which countries and delivery channels the one-time code may be sent through. It is a WHITELIST: a country absent from the map is not offered at all, and a code channel absent from a listed country is skipped. `max_retries` overrides the node-level retry cap for that one channel. A bare boolean is the legacy form and still means enabled/disabled with the node-level cap. `silent` (the mobile operator confirms the number with no code, where Didit offers it) is the one exception to the whitelist: absent from a listed country, it runs first wherever Didit covers the number, and falls back to the country's enabled code channels in their order. To keep a country code-only, list `silent` disabled (`false`, stored as `{"enabled": false}`); that opt-out is kept for a country with code channels even where silent is not offered yet, so it holds once it is. |
 | `provider_key` | string \| null | string |  |
 | `recent_port_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the number was ported to a new carrier recently. |
 | `status_rules` | array | array |  |
@@ -966,6 +968,7 @@ Configuration for Questionnaire feature.
 
 | Key | Type | Accepts | Meaning |
 | --- | --- | --- | --- |
+| `signature_completed_bcc` | json | ["email"] | Up to 5 addresses that each receive the co-signed PDF and its evidence once every co-signer signed, one email per address. |
 | `signature_consent_per_document` | boolean | boolean |  |
 | `signature_declined_action` | string | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the signer declines; nothing is charged. |
 | `signature_document_changed_action` | string | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when an original no longer matches its captured SHA-256. |
@@ -981,7 +984,11 @@ Configuration for Questionnaire feature.
 | `signature_otp_channel` | string | 'email'\|'sms' |  |
 | `signature_otp_failed_action` | string | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict after three invalid one-time codes. |
 | `signature_require_read_to_end` | boolean | boolean |  |
+| `signature_send_invite_email` | boolean | boolean | Email each co-signer their signing link when it is their turn (`sign.send_email` overrides it per session). |
 | `signature_signer` | string | 'key_people'\|'legal_representative'\|'verified_person' |  |
+| `signature_signer_mode` | string | 'multiple'\|'single' | `single` (default): one signer, as `signature_signer` says. `multiple`: several co-signers sign the same documents, each on their own signing link (`sign.signers` on session creation, or the roles' defaults); only valid with `signature_level: simple` and `signature_signer: verified_person`. |
+| `signature_signer_order` | string | 'parallel'\|'sequential' | With `multiple` signers: `sequential` (default) makes each co-signer sign the previous one's signed copy in order; `parallel` lets them sign in any order. Either way one co-signed PDF results. |
+| `signature_signer_roles` | json | [{"key":"^[a-z][a-z0-9_]{0,31}$", "label":"string", "order":1, "default_email"?:"email", "default_name"?:"string"}] | The co-signer roles of a `multiple` step, in signing order (at most 10, unique keys). A document's field with `role` set to a key is filled by that co-signer; a role with `default_email` is invited there when the session names no signer for it. |
 | `status_rules` | array | array |  |
 
 <!-- END GENERATED FEATURE CONFIG REFERENCE -->
