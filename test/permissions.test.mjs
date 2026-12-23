@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { createServer } from "../dist/index.js";
 import { PRIVILEGED_TOOL_DEFS } from "../dist/privileged-tools.js";
 import { KEY_ONLY_TOOLS } from "../dist/api-key-connection.js";
-import { TOOL_PERMISSIONS, acceptedPermissions, decidePermission, currentAccessRefusal } from "../dist/permissions.js";
+import { TOOL_PERMISSIONS, acceptedPermissions, decidePermission, currentAccessRefusal, missingPermissionError, permissionsAllow } from "../dist/permissions.js";
+import { REGISTERED_TOOL_LIST } from "../dist/tools/registered.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
@@ -173,6 +174,57 @@ test("currentAccessRefusal: the role, the application and the membership as serv
   assert.equal(currentAccessRefusal({ tool, access: { role: "Admin" }, applicationId: "app-1" }), undefined);
   assert.match(currentAccessRefusal({ tool, access: { role: "Admin", permissions: ["read:webhooks"] }, applicationId: "app-1" }), /write:webhooks/);
   assert.equal(currentAccessRefusal({ tool: "didit_context_get", access: admin, applicationId: "app-1" }), undefined, "no permission to check");
+});
+
+// The checks a person runs on their own sign-in: their routes ask for more than create:sessions
+// (service-didit-verification applications/views/proxy.py, @has_privileges with `alternatives`).
+const CODE = [["read:sessions"], ["write:sessions", "write:api-keys"]];
+const SEVERAL_CHECKS = {
+  didit_verify_email_send: CODE,
+  didit_verify_email_check: CODE,
+  didit_verify_phone_send: CODE,
+  didit_verify_phone_check: CODE,
+  didit_verify_account_check: [["write:bank-data", "write:api-keys"]],
+  didit_session_import_shared: [["read:sessions"]],
+};
+
+test("an endpoint that checks several permissions: a role that lost any one of them is refused, and told which", () => {
+  for (const [tool, groups] of Object.entries(SEVERAL_CHECKS)) {
+    const refusal = (permissions, signedInPermissions) =>
+      currentAccessRefusal({ tool, access: { role: "Checker", permissions, accessibleApplications: ["app-1"] }, applicationId: "app-1", signedInPermissions });
+    const whole = ["create:sessions", ...groups.map((group) => group[0])];
+
+    // Every way through: each permission of a set is enough for its check.
+    for (const group of groups)
+      for (const permission of group) {
+        const held = [...whole.filter((one) => !group.includes(one)), permission];
+        assert.equal(refusal(held), undefined, `${tool} with ${held}`);
+        assert.equal(permissionsAllow(tool, held), true, `${tool} with ${held}`);
+        assert.equal(decidePermission(query({ tool, scopes: held })), "allow", `${tool} with ${held}`);
+      }
+    // Every demotion: one check lost, create:sessions among them, the others kept.
+    for (const group of [["create:sessions"], ...groups]) {
+      const held = [...whole.filter((one) => !group.includes(one)), "read:webhooks"];
+      const said = refusal(held);
+      assert.ok(said, `${tool} with ${held} is refused`);
+      for (const permission of group) assert.ok(said.includes(`'${permission}'`), `${tool} names ${permission}: ${said}`);
+      for (const permission of whole.filter((one) => !group.includes(one)))
+        assert.ok(!said.includes(`'${permission}'`), `${tool} never names ${permission}, which the role has: ${said}`);
+      assert.match(said, /Ask an organization owner or admin to grant/);
+      assert.match(refusal(held, whole), /An owner or admin changed it/, "the connection signed in with it: a change that can be named");
+      assert.equal(permissionsAllow(tool, held), false);
+      assert.equal(decidePermission(query({ tool, scopes: held })), "deny", `${tool} with ${held}`);
+    }
+  }
+
+  const bare = currentAccessRefusal({ tool: "didit_verify_email_send", access: { role: "Creator", permissions: ["create:sessions"] } });
+  assert.match(bare, /does not include the permissions 'read:sessions' and one of 'write:sessions' or 'write:api-keys' that didit_verify_email_send requires/);
+  assert.match(missingPermissionError("didit_verify_email_send", ["email", "create:sessions", "read:sessions"]).message, /any of the permissions 'write:sessions' or 'write:api-keys' that/);
+});
+
+// A cross-organization list judges each organization by `acceptedPermissions` alone (live-access.ts).
+test("no tool that spans applications needs more than its accepted permissions", () => {
+  assert.deepEqual(REGISTERED_TOOL_LIST.filter((tool) => tool.alsoNeeds && tool.spanAllApplications), []);
 });
 
 // An endpoint can accept either of two privileges (`accepted_org_permissions` on a DRF view): the

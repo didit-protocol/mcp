@@ -19,7 +19,7 @@
 import { DiditError } from "./security";
 import { INTERNAL_TOOL_PERMISSIONS } from "./internal-tools";
 import { INVESTIGATOR_TOOL_PERMISSIONS } from "./tools/investigator";
-import { REGISTERED_TOOL_PERMISSIONS } from "./tools/registered";
+import { REGISTERED_TOOLS_ALSO_NEED, REGISTERED_TOOL_PERMISSIONS } from "./tools/registered";
 
 export type PermissionMode = "shadow" | "enforce" | "off";
 
@@ -51,9 +51,6 @@ export const TOOL_PERMISSIONS: Record<string, ToolPermission> = {
   // ── Alerts, analytics, audit ──
   didit_analytics: ["read:analytics", "list:analytics"], // GET …/analytics/ → analytics.py:196
   // ── Standalone verification APIs (proxy.py:36 gates every …/apis/* POST on create:sessions) ──
-  // The email and phone codes do not go through that proxy (it registers no email/phone send or
-  // check route): they call the public APIs with the application api-key, which the
-  // console application read only shows to a role holding create:sessions (app-api-key.ts).
   // ── Workflows (delete reuses write; graph helpers are read-gated POSTs) ──
   didit_workflow_build_graph: "read:workflows", // POST …/compliance/build-workflow/ → compliance.py:137
   // Internal-only families (compliance, travel rule, marketplace, networks, SDK token): empty in the public build.
@@ -92,23 +89,51 @@ export function acceptedPermissions(tool: string): readonly string[] {
   return typeof entry === "string" ? [entry] : entry;
 }
 
+/** Everything a call needs, one group per check: a role passes a group with any one of its permissions, and needs
+ * every group. The first group is `acceptedPermissions`, the others what the endpoint asks for on top of it. */
+function neededPermissions(tool: string): readonly (readonly string[])[] {
+  const accepted = acceptedPermissions(tool);
+  const more = REGISTERED_TOOLS_ALSO_NEED[tool] ?? [];
+
+  return accepted.length ? [accepted, ...more.map((group) => (typeof group === "string" ? [group] : group))] : [];
+}
+
+/** The groups of `neededPermissions` that `permissions` does not pass. */
+function missingPermissions(tool: string, permissions: readonly string[]): readonly (readonly string[])[] {
+  return neededPermissions(tool).filter((group) => !group.some((permission) => permissions.includes(permission)));
+}
+
+/** Whether a role with `permissions` passes every check this tool's endpoint makes, and it makes one. */
+export function permissionsAllow(tool: string, permissions: readonly string[]): boolean {
+  return neededPermissions(tool).length > 0 && missingPermissions(tool, permissions).length === 0;
+}
+
 /** The permission strings in `AuthInfo.scopes` (the introspected `org_permissions`), and nothing
  * else: `scopes` also carries OAuth scopes and claims, which decide nothing here. */
 export function tokenPermissions(scopes: readonly string[] | undefined): string[] {
   return (scopes ?? []).filter((scope) => PERMISSION_RE.test(scope));
 }
 
-/** "'create:sessions' or 'write:sessions'" — how a refusal and a hint name the accepted set. */
-export function describePermissions(tool: string): string {
-  const named = acceptedPermissions(tool).map((permission) => `'${permission}'`);
-  if (named.length <= 1) return named[0] ?? "";
+const listed = (names: readonly string[], word: "and" | "or"): string =>
+  names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} ${word} ${names[names.length - 1]}`;
 
-  return `${named.slice(0, -1).join(", ")} or ${named[named.length - 1]}`;
+/** How a refusal and a hint name what is missing: "'create:sessions' or 'write:sessions'" for a set, and
+ * "'read:sessions' and one of 'write:sessions' or 'write:api-keys'" for more than one check. */
+function describePermissions(groups: readonly (readonly string[])[]): string {
+  const names = groups.map((group) => {
+    const set = listed(group.map((permission) => `'${permission}'`), "or");
+
+    return groups.length > 1 && group.length > 1 ? `one of ${set}` : set;
+  });
+
+  return listed(names, "and");
 }
 
-/** "the permission" / "any of the permissions", to match describePermissions. */
-function permissionNoun(tool: string): string {
-  return acceptedPermissions(tool).length > 1 ? "any of the permissions" : "the permission";
+/** "the permission", "any of the permissions" or "the permissions", to match describePermissions. */
+function permissionNoun(groups: readonly (readonly string[])[]): string {
+  if (groups.length > 1) return "the permissions";
+
+  return (groups[0]?.length ?? 0) > 1 ? "any of the permissions" : "the permission";
 }
 
 export type PermissionDecision = "allow" | "would_deny" | "deny";
@@ -127,8 +152,8 @@ export interface PermissionQuery {
 /**
  * `allow` when the tool needs no pre-check, the call targets an organization other than
  * the one the token's permissions describe (a multi-org user routing by `organization_id`
- * — we cannot judge that org), the token carries no permission strings, or it carries one
- * of the accepted ones. Otherwise `deny` in enforce mode and `would_deny` in shadow mode
+ * — we cannot judge that org), the token carries no permission strings, or it carries what
+ * every check of the endpoint asks for. Otherwise `deny` in enforce mode and `would_deny` in shadow mode
  * (the call proceeds, the audit line records the verdict).
  */
 export function decidePermission({ tool, scopes, mode, tokenOrg, targetOrg }: PermissionQuery): PermissionDecision {
@@ -138,17 +163,19 @@ export function decidePermission({ tool, scopes, mode, tokenOrg, targetOrg }: Pe
 
   const effectiveMode = isAuthenticationSetup(tool) ? "enforce" : mode;
   if (effectiveMode === "off" || accepted.length === 0 || !judgeable || permissions.length === 0) return "allow";
-  if (permissions.some((permission) => accepted.includes(permission))) return "allow";
+  if (permissionsAllow(tool, permissions)) return "allow";
 
   return effectiveMode === "enforce" ? "deny" : "would_deny";
 }
 
-export function missingPermissionError(tool: string): DiditError {
+export function missingPermissionError(tool: string, scopes: readonly string[] | undefined): DiditError {
+  const missing = missingPermissions(tool, tokenPermissions(scopes));
+
   return new DiditError({
     code: "missing_scope",
-    message: `Your role in this organization does not include ${permissionNoun(tool)} ${describePermissions(tool)} that ${tool} requires.`,
+    message: `Your role in this organization does not include ${permissionNoun(missing)} ${describePermissions(missing)} that ${tool} requires.`,
     field: "permission",
-    hint: `Ask an organization owner or admin to grant ${describePermissions(tool)} to your role, then retry.`,
+    hint: `Ask an organization owner or admin to grant ${describePermissions(missing)} to your role, then retry.`,
   });
 }
 
@@ -255,20 +282,21 @@ export function currentAccessRefusal({
     );
   }
 
-  if (accepted.length > 0 && permissions && !permissions.some((permission) => accepted.includes(permission))) {
+  const missing = permissions ? missingPermissions(permissionFor, permissions) : [];
+  if (missing.length > 0) {
     const lead = access.role
       ? `Your role in this organization is ${access.role}, which does not include`
       : "Your role in this organization does not include";
     const head =
-      `${lead} ${permissionNoun(permissionFor)} ${describePermissions(permissionFor)} that ${tool} requires.`;
+      `${lead} ${permissionNoun(missing)} ${describePermissions(missing)} that ${tool} requires.`;
     // The connection signed in with the privilege and the membership no longer carries it: a change
     // that can be named, and that has already reached this connection.
-    if (signedInPermissions.some((permission) => accepted.includes(permission))) {
+    if (missing.every((group) => group.some((permission) => signedInPermissions.includes(permission)))) {
       return `${head} An owner or admin changed it, and the change applied to this connection on this call: nothing else is needed.`;
     }
     // The membership does not carry it and nothing says it used to: say what to do, never invent a change.
     return (
-      `${head} Ask an organization owner or admin to grant ${describePermissions(permissionFor)} to your role, then retry. ` +
+      `${head} Ask an organization owner or admin to grant ${describePermissions(missing)} to your role, then retry. ` +
       "If your role already includes it, this connection was not granted it: reconnect and sign in again."
     );
   }

@@ -296,6 +296,19 @@ export function orgAppPath(resource: string, opts: OrgAppArgs = {}): string {
   return `/organization/${org}/application/${app}${resource}`;
 }
 
+/**
+ * POST a check that answers on two routes: the public API's `resource`, for an application API key only, and the
+ * console's `/apis` + `resource` under the application, for a person's sign-in and role (`create:sessions`,
+ * service-didit-verification `applications/views/proxy.py`). Each connection calls the route that takes the
+ * credential it holds, so a person's sign-in never needs the application's key. That includes the local server's
+ * `didit_account_login`: its token is issued to the person's application, but carries the person and their role.
+ */
+export async function checkRequest(resource: string, json: Record<string, any>): Promise<any> {
+  const byKey = Boolean(requestContext.getStore()?.apiKey);
+
+  return apiRequest(byKey ? resource : orgAppPath(`/apis${resource}`), { method: "POST", json });
+}
+
 /** `/organization/{org}{resource}` — org-only console path (e.g. billing). */
 export function orgPath(resource: string, opts: { organizationId?: string } = {}): string {
   return `/organization/${pathSegment(resolveOrganizationId(opts.organizationId), "organization_id")}${resource}`;
@@ -455,6 +468,7 @@ export async function apiRequest(path: string, opts: ApiRequestOptions = {}): Pr
       status: res.status,
       ...(retryAfter !== undefined ? { retry_after: retryAfter } : {}),
       ...(res.status === 403 ? { role_refusal: isRoleRefusal(body) } : {}),
+      ...(Array.isArray(body?.missing_permissions) ? { missing_permissions: body.missing_permissions.map(String) } : {}),
       ...backendAction(body),
     });
   }

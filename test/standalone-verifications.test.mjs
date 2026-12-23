@@ -6,18 +6,15 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 // The standalone verification tools against the routes and serializers of the verification service
 // (apis/urls.py, apis/urls_v3.py, applications/views/proxy.py): the exact method, path, headers and
-// body each call sends. The email and phone codes go to the public API with the application's API
-// key; everything else goes through the console proxy with the person's Bearer.
+// body each call sends. Every check goes through the console proxy with the person's Bearer.
 
 for (const name of ["DIDIT_ACCESS_TOKEN", "MCP_PERMISSION_MODE", "DIDIT_TOOLSETS", "MCP_DEFAULT_ORG", "MCP_DEFAULT_APP"]) delete process.env[name];
 
 const API = "https://verification.didit.me/v3";
-const AUTH = "https://apx.didit.me/auth/v2";
 const ORG = "0d6b5c1e-2f3a-4b7c-8d9e-1a2b3c4d5e6f";
 const APP = "a1b2c3d4-0000-4000-8000-000000000002";
 const SCOPE = { organization_id: ORG, application_id: APP };
 const CONSOLE = `/organization/${ORG}/application/${APP}`;
-const API_KEY = "recorded-application-api-key";
 const PERSON = {
   token: "standalone.person.token",
   clientId: "standalone-test",
@@ -40,7 +37,6 @@ async function withApi(reply, fn) {
   const original = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     const target = String(url);
-    if (target === `${AUTH}/organizations/${ORG}/applications/${APP}`) return json({ uuid: APP, client_secret: API_KEY });
     if (!target.startsWith(API)) return json([]);
     const call = { method: init.method ?? "GET", path: target.slice(API.length), headers: init.headers ?? {}, body: bodyOf(init.body) };
     sent.push(call);
@@ -82,29 +78,29 @@ async function requestOf(name, args) {
   });
 }
 
-test("the email code goes to the public API with the application key, never to the console proxy", async () => {
+test("the email code is sent and checked on the person's own sign-in", async () => {
   await withApi(ok, async ({ sent, call }) => {
     const options = { code_size: 8, alphanumeric_code: true, locale: "es" };
     await call("didit_verify_email_send", { email: "ana@acme.test", options, signals: { ip: "192.0.2.1" }, vendor_data: "u-1", metadata: { plan: "pro" } });
     await call("didit_verify_email_check", { email: "ana@acme.test", code: "123456", actions: { breached_email_action: "DECLINE" }, enable_social: true });
 
     assert.deepEqual(sent.map(({ method, path, body }) => ({ method, path, body })), [
-      { method: "POST", path: "/email/send/", body: { email: "ana@acme.test", options, signals: { ip: "192.0.2.1" }, vendor_data: "u-1", metadata: { plan: "pro" } } },
-      { method: "POST", path: "/email/check/", body: { email: "ana@acme.test", code: "123456", breached_email_action: "DECLINE", enable_social: true } },
+      { method: "POST", path: `${CONSOLE}/apis/email/send/`, body: { email: "ana@acme.test", options, signals: { ip: "192.0.2.1" }, vendor_data: "u-1", metadata: { plan: "pro" } } },
+      { method: "POST", path: `${CONSOLE}/apis/email/check/`, body: { email: "ana@acme.test", code: "123456", breached_email_action: "DECLINE", enable_social: true } },
     ]);
     for (const { headers } of sent) {
-      assert.equal(headers["x-api-key"], API_KEY);
-      assert.equal(headers.Authorization, undefined);
+      assert.equal(headers.Authorization, `Bearer ${PERSON.token}`);
+      assert.equal(headers["x-api-key"], undefined);
     }
   });
 });
 
-test("an email send the API refuses is an error that never echoes the key", async () => {
+test("an email send the API refuses is an error that never echoes the sign-in", async () => {
   await withApi(() => json({ error: "You don't have enough credits to perform this request." }, 403), async ({ call }) => {
     const result = await call("didit_verify_email_send", { email: "ana@acme.test" });
     assert.equal(result.isError, true);
     assert.match(textOf(result), /enough credits/);
-    assert.ok(!textOf(result).includes(API_KEY));
+    assert.ok(!textOf(result).includes(PERSON.token));
   });
 });
 
@@ -113,11 +109,11 @@ test("the phone code takes the v3 options and never a code, an override or a lim
   const sentBody = { phone_number: "+34600000012", options, allowed_channels: ["sms"], on_conflict: "reject", code_length: 8, vendor_data: "u-1" };
   assert.deepEqual(
     await requestOf("didit_verify_phone_send", { ...sentBody, code: "K7P2QX", fraud_override: "v1.1.x", trusted_user: true, rate_limits: { user_id: "u" } }),
-    { method: "POST", path: "/phone/send/", body: sentBody },
+    { method: "POST", path: `${CONSOLE}/apis/phone/send/`, body: sentBody },
   );
   assert.deepEqual(
     await requestOf("didit_verify_phone_check", { verification_id: "pv-1", code: "123456", factor_id: "fa-1", actions: { voip_number_action: "DECLINE" }, enable_enrichment: true }),
-    { method: "POST", path: "/phone/check/", body: { verification_id: "pv-1", code: "123456", voip_number_action: "DECLINE", enable_enrichment: true } },
+    { method: "POST", path: `${CONSOLE}/apis/phone/check/`, body: { verification_id: "pv-1", code: "123456", voip_number_action: "DECLINE", enable_enrichment: true } },
   );
 });
 
@@ -256,14 +252,14 @@ test("a fraud check only plans unless it is told to run and the person agreed", 
   });
 });
 
-test("a number is validated with the application key", async () => {
+test("a number is validated on the person's own sign-in", async () => {
   await withApi(() => json({ valid: true, charged: false }), async ({ sent, call }) => {
     const result = await call("didit_phone_validate", { phone_number: "600000012", country: "ES" });
     assert.equal(result.isError, undefined, textOf(result));
     const [{ method, path, headers, body }] = sent;
-    assert.deepEqual({ method, path, body }, { method: "POST", path: "/phone/validate/", body: { phone_number: "600000012", country: "ES" } });
-    assert.equal(headers["x-api-key"], API_KEY);
-    assert.equal(headers.Authorization, undefined);
+    assert.deepEqual({ method, path, body }, { method: "POST", path: `${CONSOLE}/apis/phone/validate/`, body: { phone_number: "600000012", country: "ES" } });
+    assert.equal(headers.Authorization, `Bearer ${PERSON.token}`);
+    assert.equal(headers["x-api-key"], undefined);
   });
   await withApi(() => json({ code: "invalid_phone_number", detail: "That is not a phone number." }, 400), async ({ call }) => {
     const result = await call("didit_phone_validate", { phone_number: "1" });

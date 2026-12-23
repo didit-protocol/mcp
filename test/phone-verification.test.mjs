@@ -6,19 +6,16 @@ import { createServer } from "../dist/index.js";
 import { requestContext } from "../dist/config.js";
 import { DiditError } from "../dist/security.js";
 import { TOOL_PERMISSIONS } from "../dist/permissions.js";
-import { applicationApiKey, applicationApiKeyHeaders } from "../dist/app-api-key.js";
 import { phoneCheck, phoneSend } from "../dist/tools/standalone.js";
 
-// The phone OTP tools are the one standalone pair the console does NOT proxy: there is no
-// /organization/{org}/application/{app}/apis/phone/{send,check}/ route (both answer 404 on
-// staging and production), so they call the public product APIs at {API}/phone/{send,check}/
-// with the application's api-key. Each body below carries the exact field set and literal
-// strings of the backend code that returns it (file:line cited); ids, timestamps and the key
-// itself are placeholders.
+// The phone code tools on both kinds of connection: a person's sign-in calls the console's
+// /organization/{org}/application/{app}/apis/phone/{send,check}/ with their own Bearer, and an API
+// key connection the public {API}/phone/{send,check}/ with its own key. Neither reads another
+// credential first. Each body below carries the exact field set and literal strings of the backend
+// code that returns it (file:line cited); ids, timestamps and the key itself are placeholders.
 
 delete process.env.DIDIT_ACCESS_TOKEN;
 
-const AUTH = "https://apx.didit.me/auth/v2";
 const API = "https://verification.didit.me/v3";
 const ORG = "1f0e6b7a-4c2d-4e11-9a3b-8d5f2c6e0a10";
 const APP = "2b7d9c4e-6a1f-4b83-8c2d-9e0f1a2b3c40";
@@ -26,66 +23,7 @@ const TOKEN = "tok-user";
 // A placeholder, never a live credential: the stub below terminates every request.
 const API_KEY = "recorded-application-api-key";
 const PHONE = "+14155552671";
-
-// The console application read (declared without a trailing slash), then the owner/admin
-// membership read it falls back to.
-const CONSOLE_KEY_URL = `${AUTH}/organizations/${ORG}/applications/${APP}`;
-const ME_KEY_URL = `${AUTH}/organizations/me/${ORG}/applications/${APP}/`;
-
-// GET /organizations/{org}/applications/{app} (service-didit-auth ApplicationModelSerializer;
-// key order asserted by tests/organizations/views/test_application.py:231-253).
-const CONSOLE_APPLICATION = {
-  uuid: APP,
-  permissions: ["read:sessions"],
-  name: "Recorded application",
-  client_id: "recorded-client-id",
-  client_secret: API_KEY,
-  website_url: "",
-  redirect_uris: [],
-  client_secret_updated_at: null,
-  client_secret_last_used_at: null,
-  previous_client_secret_expires_at: null,
-  client_secret_prefix: "",
-  client_secret_last4: "",
-  created_at: "2026-02-11T09:14:22.318000Z",
-  terms_url: "",
-  privacy_url: "",
-  products: ["phone_verification"],
-  description: null,
-  logo: null,
-  is_app_already_setup: true,
-  default_scopes: [],
-  mode: "live",
-};
-
-// The same read for a role without create:sessions, or a console browser session on a live
-// application while LIVE_PRIMARY_SECRET_REVEAL_ONLY is on (serializers/applications.py:100-111).
-const CONSOLE_APPLICATION_KEY_HIDDEN = { ...CONSOLE_APPLICATION, client_secret: "" };
-
-// GET /organizations/me/{org}/applications/{app}/ (organizations/views/me.py:65-98, where
-// api_key is the client's primary secret).
-const ME_APPLICATION = {
-  uuid: APP,
-  name: "Recorded application",
-  client_id: "recorded-client-id",
-  api_key: API_KEY,
-  website_url: "",
-  redirect_uris: [],
-  terms_url: "",
-  privacy_url: "",
-  description: null,
-  created_at: "2026-02-11T09:14:22.318000Z",
-  products: ["phone_verification"],
-};
-
-// has_privileges refusals on the console read, and the hardcoded role check on the
-// membership read (me.py:286-287).
-const CONSOLE_FORBIDDEN = { detail: "You do not have permission to perform this action." };
-const ME_FORBIDDEN = { detail: "Only organization owners and admins can manage applications." };
-
-// The console read for an MCP sign-in whose consented scopes leave out didit:management, the
-// scope that grants the `applications` resource (core/permissions.py:312, mcp_scopes.py:50-58).
-const CONSOLE_SCOPE_REFUSED = { detail: "This token's scope does not permit this action." };
+const CONSOLE_CHECKS = `${API}/organization/${ORG}/application/${APP}/apis`;
 
 // POST /phone/send/ 200 (apis/views/phone.py:294-303).
 const SEND_SUCCESS = {
@@ -215,8 +153,8 @@ const SEND_NO_BALANCE = { error: "You don't have enough credits to perform this 
 // (phone.py:115-119, applications/models/organization.py:121-125).
 const SEND_TOP_UP_REQUIRED = {
   detail:
-    "To protect against abuse, phone verification is disabled until your organization's first top-up. " +
-    "You can still test it for free on a sandbox application.",
+    "To protect against abuse, phone verification is disabled until your organization has a paid plan or makes its " +
+    "first top-up. You can still test it for free on a sandbox application.",
 };
 
 const scope = {
@@ -250,24 +188,9 @@ function stubFetch(t, initial = {}) {
   };
 }
 
-/** The console application read every phone call makes first, overridable per test. */
-const keyRoute = (body = CONSOLE_APPLICATION, status = 200) => ({ [CONSOLE_KEY_URL]: { body, status } });
+const sendRoutes = (body = SEND_SUCCESS, status = 200) => ({ [`${CONSOLE_CHECKS}/phone/send/`]: { body, status } });
 
-/** The console read refused, and the owner/admin membership read answering `body`. */
-const fallbackKeyRoutes = (body = ME_APPLICATION, status = 200) => ({
-  [CONSOLE_KEY_URL]: { body: CONSOLE_FORBIDDEN, status: 403 },
-  [ME_KEY_URL]: { body, status },
-});
-
-const sendRoutes = (body = SEND_SUCCESS, status = 200, keys = keyRoute()) => ({
-  ...keys,
-  [`${API}/phone/send/`]: { body, status },
-});
-
-const checkRoutes = (body = CHECK_APPROVED, status = 200, keys = keyRoute()) => ({
-  ...keys,
-  [`${API}/phone/check/`]: { body, status },
-});
+const checkRoutes = (body = CHECK_APPROVED, status = 200) => ({ [`${CONSOLE_CHECKS}/phone/check/`]: { body, status } });
 
 const textOf = (res) => res.content.map((c) => c.text).join("\n");
 
@@ -314,11 +237,11 @@ async function withMode(mode, fn) {
   }
 }
 
-// A Developer: create:sessions without any owner/admin rights (organization_role.py:115-127).
+// A Developer, with what the codes need of the role (organization_role.py:115-127) and only the scope their checks need.
 const DEVELOPER = {
   token: TOKEN,
   clientId: "client-1",
-  scopes: ["didit:verification", "didit:management", "read:applications", "read:sessions", "create:sessions"],
+  scopes: ["didit:verification", "read:sessions", "create:sessions", "write:api-keys"],
   extra: { sub: "user-1", organization_id: ORG },
 };
 
@@ -330,47 +253,47 @@ const READER = {
   extra: { sub: "user-2", organization_id: ORG },
 };
 
-test("phone send posts to the public API with the application api-key, never the console proxy", async (t) => {
-  const { calls } = stubFetch(t, sendRoutes());
-  const result = await inScope(() =>
-    phoneSend({ phone_number: PHONE, vendor_data: "customer-42", metadata: { plan: "recorded" } }),
-  );
+test("a person's send and check run on their own sign-in, and no key is read", async (t) => {
+  const { calls } = stubFetch(t, { ...sendRoutes(), ...checkRoutes() });
+  const as = (toolName, run) => requestContext.run({ ...scope, toolName }, run);
+  const sent = await as("didit_verify_phone_send", () => phoneSend({ phone_number: PHONE, vendor_data: "customer-42", metadata: { plan: "recorded" } }));
+  const checked = await as("didit_verify_phone_check", () => phoneCheck({ phone_number: PHONE, code: "483920" }));
 
-  assert.deepEqual(result, SEND_SUCCESS);
-  assert.equal(calls.length, 2, "one application read, then the send");
-  assert.equal(calls[0].url.href, CONSOLE_KEY_URL);
-  assert.equal(calls[0].method, "GET");
-  assert.equal(calls[0].headers.Authorization, `Bearer ${TOKEN}`);
-  assert.equal(calls[1].url.href, `${API}/phone/send/`);
-  assert.equal(calls[1].method, "POST");
-  assert.deepEqual(JSON.parse(calls[1].body), {
-    phone_number: PHONE,
-    vendor_data: "customer-42",
-    metadata: { plan: "recorded" },
-  });
-  assert.equal(calls[1].headers["x-api-key"], API_KEY);
-  assert.equal(calls[1].headers["Content-Type"], "application/json");
-  assert.match(calls[1].headers["User-Agent"], /^didit-mcp-server\/\S+ tool\/didit_verify_phone_send$/);
-  // The public API authenticates with the key alone: no user Bearer rides along.
-  assert.equal(calls[1].headers.Authorization, undefined);
-  for (const call of calls) {
-    assert.ok(!call.url.pathname.includes("/apis/phone/"), `the dead console proxy was called: ${call.url.pathname}`);
-    assert.ok(!call.url.pathname.includes("/organization/"), `an org-scoped path was called: ${call.url.pathname}`);
+  assert.deepEqual(sent, SEND_SUCCESS);
+  assert.deepEqual(checked, CHECK_APPROVED);
+  assert.deepEqual(
+    calls.map(({ method, url, body }) => ({ method, url: url.href, body: JSON.parse(body) })),
+    [
+      { method: "POST", url: `${CONSOLE_CHECKS}/phone/send/`, body: { phone_number: PHONE, vendor_data: "customer-42", metadata: { plan: "recorded" } } },
+      { method: "POST", url: `${CONSOLE_CHECKS}/phone/check/`, body: { phone_number: PHONE, code: "483920" } },
+    ],
+  );
+  for (const { headers } of calls) {
+    assert.equal(headers.Authorization, `Bearer ${TOKEN}`);
+    assert.equal(headers["x-api-key"], undefined);
+    assert.equal(headers["Content-Type"], "application/json");
   }
+  // Each request names its own tool, which is what the audit log records it under.
+  assert.deepEqual(
+    calls.map(({ headers }) => headers["User-Agent"].split(" ").at(-1)),
+    ["tool/didit_verify_phone_send", "tool/didit_verify_phone_check"],
+  );
 });
 
-test("phone check posts to the public API with the application api-key", async (t) => {
-  const { calls } = stubFetch(t, checkRoutes());
-  const result = await inScope(() => phoneCheck({ phone_number: PHONE, code: "483920" }));
+test("an API key connection sends and checks on the public API with its own key", async (t) => {
+  const { calls } = stubFetch(t, {
+    [`${API}/phone/send/`]: { body: SEND_SUCCESS },
+    [`${API}/phone/check/`]: { body: CHECK_APPROVED },
+  });
+  const byKey = (run) => requestContext.run({ apiKey: API_KEY, organizationId: ORG, applicationId: APP }, run);
+  assert.deepEqual(await byKey(() => phoneSend({ phone_number: PHONE })), SEND_SUCCESS);
+  assert.deepEqual(await byKey(() => phoneCheck({ phone_number: PHONE, code: "483920" })), CHECK_APPROVED);
 
-  assert.deepEqual(result, CHECK_APPROVED);
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0].url.href, CONSOLE_KEY_URL);
-  assert.equal(calls[1].url.href, `${API}/phone/check/`);
-  assert.equal(calls[1].method, "POST");
-  assert.deepEqual(JSON.parse(calls[1].body), { phone_number: PHONE, code: "483920" });
-  assert.equal(calls[1].headers["x-api-key"], API_KEY);
-  assert.equal(calls[1].headers.Authorization, undefined);
+  assert.deepEqual(calls.map((call) => call.url.href), [`${API}/phone/send/`, `${API}/phone/check/`]);
+  for (const { headers } of calls) {
+    assert.equal(headers["x-api-key"], API_KEY);
+    assert.equal(headers.Authorization, undefined);
+  }
 });
 
 test("every send and check outcome is returned unchanged", async (t) => {
@@ -427,120 +350,11 @@ test("a throttled send, a short balance and a first top-up still due surface as 
         error instanceof DiditError && error.shape.code === code && message.test(error.shape.message),
       `${code} ${message}`,
     );
-    assert.equal(calls.length, 2, "a refused send must not retry through the fallback read");
+    assert.equal(calls.length, 1, "a refused send is not sent again");
   }
 });
 
-test("the api-key is read per call and never cached in module state", async (t) => {
-  const { calls } = stubFetch(t, { ...sendRoutes(), ...checkRoutes() });
-  await inScope(() => phoneSend({ phone_number: PHONE }));
-  await inScope(() => phoneCheck({ phone_number: PHONE, code: "483920" }));
-  await inScope(() => phoneSend({ phone_number: PHONE }));
-
-  assert.equal(
-    calls.filter((call) => call.url.href === CONSOLE_KEY_URL).length,
-    3,
-    "each phone call reads the application again",
-  );
-  assert.equal(calls.length, 6);
-});
-
-test("a refused console read falls back to the owner/admin read (a local didit_account_login token)", async (t) => {
-  const { calls } = stubFetch(t, sendRoutes(SEND_SUCCESS, 200, fallbackKeyRoutes()));
-  const result = await inScope(() => phoneSend({ phone_number: PHONE }));
-
-  assert.deepEqual(result, SEND_SUCCESS);
-  assert.deepEqual(
-    calls.map((call) => call.url.href),
-    [CONSOLE_KEY_URL, ME_KEY_URL, `${API}/phone/send/`],
-  );
-  assert.equal(calls[1].headers.Authorization, `Bearer ${TOKEN}`);
-  assert.equal(calls[2].headers["x-api-key"], API_KEY);
-});
-
-test("a caller neither read lets through is told which roles can, and no phone request is made", async (t) => {
-  const { calls } = stubFetch(t, fallbackKeyRoutes(ME_FORBIDDEN, 403));
-  await assert.rejects(inScope(() => phoneSend({ phone_number: PHONE })), (error) => {
-    assert.ok(error instanceof DiditError);
-    assert.equal(error.shape.code, "forbidden");
-    assert.equal(error.shape.status, 403);
-    assert.match(error.shape.message, /owners and admins/);
-    assert.match(error.shape.hint, /create:sessions \(Owner, Admin or Developer\)/);
-    assert.match(error.shape.hint, /organization owner or admin/);
-    return true;
-  });
-  assert.deepEqual(
-    calls.map((call) => call.url.href),
-    [CONSOLE_KEY_URL, ME_KEY_URL],
-  );
-});
-
-test("a sign-in refused for its scopes is told to add didit:management, and never falls back", async (t) => {
-  // The owner/admin read checks the grant's organizations but not its scopes (me.py:263-276), so
-  // falling back would hand an owner's verification-only sign-in the key it was not granted.
-  const { calls } = stubFetch(t, {
-    ...keyRoute(CONSOLE_SCOPE_REFUSED, 403),
-    [ME_KEY_URL]: { body: ME_APPLICATION },
-    [`${API}/phone/send/`]: { body: SEND_SUCCESS },
-  });
-  await assert.rejects(inScope(() => phoneSend({ phone_number: PHONE })), (error) => {
-    assert.ok(error instanceof DiditError);
-    assert.equal(error.shape.code, "missing_scope");
-    assert.equal(error.shape.status, 403);
-    assert.equal(error.shape.message, CONSOLE_SCOPE_REFUSED.detail);
-    assert.match(error.shape.hint, /didit:management scope/);
-    assert.ok(!/different role|Owner, Admin or Developer/.test(error.shape.hint), "a scope gap was blamed on the role");
-    return true;
-  });
-  assert.deepEqual(
-    calls.map((call) => call.url.href),
-    [CONSOLE_KEY_URL],
-  );
-});
-
-test("any other console read failure is reported as is, without the fallback read", async (t) => {
-  const { calls } = stubFetch(t, keyRoute({ detail: "Not found." }, 404));
-  await assert.rejects(
-    inScope(() => phoneSend({ phone_number: PHONE })),
-    (error) => error instanceof DiditError && error.shape.code === "not_found",
-  );
-  assert.deepEqual(
-    calls.map((call) => call.url.href),
-    [CONSOLE_KEY_URL],
-  );
-});
-
-test("a hidden or missing key errors instead of calling the API with a blank one", async (t) => {
-  const { calls, setRoutes } = stubFetch(t);
-  const blanks = [
-    ["console read without create:sessions", keyRoute(CONSOLE_APPLICATION_KEY_HIDDEN)],
-    ["console read with a null key", keyRoute({ ...CONSOLE_APPLICATION, client_secret: null })],
-    ["console read with no key field", keyRoute({})],
-    ["owner/admin read with a hidden key", fallbackKeyRoutes({ ...ME_APPLICATION, api_key: "" })],
-    ["owner/admin read with no key field", fallbackKeyRoutes({})],
-  ];
-  for (const [name, keys] of blanks) {
-    setRoutes({ ...keys, [`${API}/phone/send/`]: { body: SEND_SUCCESS } });
-    calls.length = 0;
-    await assert.rejects(
-      inScope(() => phoneSend({ phone_number: PHONE })),
-      (error) => {
-        assert.ok(error instanceof DiditError);
-        assert.equal(error.shape.code, "missing_scope");
-        assert.match(error.shape.hint, /create:sessions/);
-        assert.match(error.shape.hint, /Didit MCP connector/);
-        return true;
-      },
-      name,
-    );
-    assert.ok(
-      calls.every((call) => !call.url.pathname.includes("/phone/")),
-      `${name}: the phone API was called with no key`,
-    );
-  }
-});
-
-test("the api-key read guards both routing ids before any request", async (t) => {
+test("both routing ids are guarded before any request", async (t) => {
   const { calls } = stubFetch(t, sendRoutes());
   for (const id of ["../unexpected-resource", ".", "..", "one/two", "id?query", "id#fragment"]) {
     for (const override of [{ organizationId: id }, { applicationId: id }]) {
@@ -554,21 +368,8 @@ test("the api-key read guards both routing ids before any request", async (t) =>
   assert.equal(calls.length, 0);
 });
 
-test("applicationApiKeyHeaders carries the key and nothing else", async (t) => {
-  stubFetch(t, keyRoute());
-  assert.deepEqual(await inScope(() => applicationApiKeyHeaders()), {
-    "Content-Type": "application/json",
-    "x-api-key": API_KEY,
-  });
-  assert.equal(await inScope(() => applicationApiKey()), API_KEY);
-});
-
-test("the dispatcher reaches the public API for both tools and never leaks the key", async (t) => {
-  const { calls } = stubFetch(t, {
-    ...keyRoute(),
-    [`${API}/phone/send/`]: { body: SEND_SUCCESS },
-    [`${API}/phone/check/`]: { body: CHECK_EXPIRED_OR_NOT_FOUND },
-  });
+test("the dispatcher runs both tools on the person's sign-in and logs no credential", async (t) => {
+  const { calls } = stubFetch(t, { ...sendRoutes(), ...checkRoutes(CHECK_EXPIRED_OR_NOT_FOUND) });
 
   const auditLines = await captureAuditLines(async () => {
     await withClient({ authInfo: DEVELOPER }, async (client) => {
@@ -588,28 +389,24 @@ test("the dispatcher reaches the public API for both tools and never leaks the k
     });
   });
 
-  const phoneCalls = calls.filter((call) => call.url.pathname.startsWith("/v3/phone/"));
   assert.deepEqual(
-    phoneCalls.map((call) => call.url.pathname),
-    ["/v3/phone/send/", "/v3/phone/check/"],
+    calls.map((call) => call.url.href),
+    [`${CONSOLE_CHECKS}/phone/send/`, `${CONSOLE_CHECKS}/phone/check/`],
   );
-  for (const call of phoneCalls) assert.equal(call.headers["x-api-key"], API_KEY);
-  // The routing ids select the application whose key is read; they never reach the phone body.
-  for (const call of phoneCalls) {
+  for (const call of calls) {
+    assert.equal(call.headers.Authorization, `Bearer ${TOKEN}`);
+    // The routing ids are in the path; they never reach the phone body.
     const body = JSON.parse(call.body);
     assert.equal(body.organization_id, undefined);
     assert.equal(body.application_id, undefined);
   }
 
-  // The secret travels in one request header and appears nowhere a caller or the log reads.
   const logged = auditLines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(JSON.parse(line).message));
   assert.equal(logged.length, 2, "one audit line per call");
-  for (const line of auditLines) assert.ok(!line.includes(API_KEY), `the api-key reached the log: ${line}`);
+  for (const line of auditLines) assert.ok(!line.includes(TOKEN), `the sign-in reached the log: ${line}`);
   for (const record of logged) {
     assert.equal(record.event, "mcp.tool_call");
     assert.equal(record.outcome, "ok");
-    assert.ok(!record.arg_keys.includes("api_key"));
-    assert.ok(!JSON.stringify(record).includes(API_KEY));
   }
   assert.deepEqual(
     logged.map((record) => record.tool),
@@ -617,27 +414,7 @@ test("the dispatcher reaches the public API for both tools and never leaks the k
   );
 });
 
-test("a dispatcher error names the role gate without echoing the key or an internal path", async (t) => {
-  const { calls } = stubFetch(t, fallbackKeyRoutes(ME_FORBIDDEN, 403));
-  await withClient({ authInfo: DEVELOPER }, async (client) => {
-    const res = await client.callTool({
-      name: "didit_verify_phone_send",
-      arguments: { organization_id: ORG, application_id: APP, phone_number: PHONE },
-    });
-    assert.equal(res.isError, true);
-    const text = textOf(res);
-    assert.match(text, /^Error \[forbidden\]: /);
-    assert.match(text, /create:sessions/);
-    assert.ok(!text.includes(API_KEY));
-    assert.ok(!text.includes("/organizations/"), "the internal path must not leak");
-  });
-  assert.equal(calls.length, 2);
-});
-
-test("both phone tools need create:sessions, the permission that unlocks the key", () => {
-  // The console application read blanks client_secret for a role without create:sessions
-  // (service-didit-auth serializers/applications.py:100-111), and the owner/admin fallback
-  // only serves roles that hold it, so no caller without it can run these tools.
+test("both phone tools need create:sessions, the permission their routes check", () => {
   assert.equal(TOOL_PERMISSIONS.didit_verify_phone_send, "create:sessions");
   assert.equal(TOOL_PERMISSIONS.didit_verify_phone_check, "create:sessions");
 });
@@ -656,7 +433,7 @@ test("enforce mode: a reader is refused before any request, a developer gets thr
   assert.equal(refused.isError, true);
   assert.match(textOf(refused), /^Error \[missing_scope\]/);
   assert.match(textOf(refused), /create:sessions/);
-  assert.equal(calls.length, 0, "the refusal must happen before the key is read");
+  assert.equal(calls.length, 0, "the refusal must happen before any request");
 
   const allowed = await withMode("enforce", () =>
     withClient({ authInfo: DEVELOPER }, (client) =>
@@ -669,7 +446,7 @@ test("enforce mode: a reader is refused before any request, a developer gets thr
   assert.equal(allowed.isError, undefined, textOf(allowed));
   assert.deepEqual(
     calls.map((call) => call.url.href),
-    [CONSOLE_KEY_URL, `${API}/phone/send/`],
+    [`${CONSOLE_CHECKS}/phone/send/`],
   );
 });
 
@@ -693,9 +470,7 @@ test("the phone tool descriptions describe the endpoints that really exist", asy
     assert.match(check.description, /sandbox application accepts code 123456/);
 
     for (const tool of [send, check]) {
-      assert.match(tool.description, /role needs create:sessions \(Owner, Admin or Developer/);
-      assert.match(tool.description, /organization owner or admin with a local didit_account_login token/);
-      assert.match(tool.description, /MCP sign-in needs the didit:management scope/);
+      assert.doesNotMatch(tool.description, /API key|didit:management/, "a sign-in needs no key for the codes");
     }
 
     for (const never of ["code", "fraud_override", "trusted_user", "rate_limits", "factor_id"]) {
@@ -704,17 +479,5 @@ test("the phone tool descriptions describe the endpoints that really exist", asy
     assert.deepEqual(send.inputSchema.required, ["phone_number"]);
     assert.deepEqual(check.inputSchema.required, ["code"]);
     assert.match(check.inputSchema.properties.code.description, /WhatsApp or SMS/);
-  });
-});
-
-test("the local login the phone descriptions name is a tool the local server really lists", async () => {
-  // Hosted servers hide the account tools (ACCOUNT_BOOTSTRAP_TOOLS), so check the local catalog.
-  await withClient({ hosted: false }, async (client) => {
-    const tools = (await client.listTools()).tools;
-    assert.ok(tools.some((tool) => tool.name === "didit_account_login"));
-    const send = tools.find((tool) => tool.name === "didit_verify_phone_send");
-    const named = send.description.match(/local (didit_[a-z_]+) token/);
-    assert.ok(named, "the send description names its local login tool");
-    assert.ok(tools.some((tool) => tool.name === named[1]), `${named[1]} is not a tool`);
   });
 });

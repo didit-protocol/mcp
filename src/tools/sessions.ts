@@ -1,4 +1,4 @@
-import { apiRequest, getHeaders, orgAppPath, requestContext, resolveApplicationId, resolveOrganizationId } from "../config";
+import { apiRequest, checkRequest, getHeaders, orgAppPath, requestContext, resolveApplicationId, resolveOrganizationId } from "../config";
 import type { RegisteredTool } from "./registry";
 import { PAGE_PROPS, pageParams } from "../paging";
 import { DOCUMENT_TYPES, SESSION_FILTER_PROPS, SESSION_STATUSES } from "./shared-schema";
@@ -6,7 +6,6 @@ import { searchSessions } from "./search";
 // session-explain imports getSessionDecision from here: each side uses the other only inside a call.
 import { explainSessionDecision } from "./session-explain";
 import { mapWithConcurrency, ORG_APP_PROPS } from "../orgapp";
-import { applicationApiKeyHeaders } from "../app-api-key";
 import { createSessionPdfDownload } from "../session-pdf-download";
 import { createSignatureDownload } from "../signature-download";
 import { pathSegment, assertBoolean, assertSafeWebhookUrl, DiditError, narrowingFilters } from "../security";
@@ -484,15 +483,10 @@ export async function shareSession(sessionId: string, data: Record<string, any>)
   return apiRequest(`/session/${sid(sessionId)}/share/`, { method: "POST", json: { for_application_id, ttl_in_seconds } });
 }
 
-/** The route answers an application API key only (`IsValidClient`), never a person's token. */
 export async function importSharedSession(data: Record<string, any>): Promise<any> {
   const { share_token, trust_review, workflow_id, vendor_data } = data;
 
-  return apiRequest("/session/import-shared/", {
-    method: "POST",
-    json: { share_token, trust_review, workflow_id, vendor_data },
-    headers: await applicationApiKeyHeaders(),
-  });
+  return checkRequest("/session/import-shared/", { share_token, trust_review, workflow_id, vendor_data });
 }
 
 /**
@@ -1121,9 +1115,10 @@ export const SESSION_TOOLS: readonly RegisteredTool[] = [
       },
     },
     access: "write",
-    // ImportSharedSessionView is IsValidClient only (shared_session.py:99): the application key, which
-    // its console read shows to a role holding create:sessions (app-api-key.ts).
+    // POST …/apis/session/import-shared/ → ImportSharedSessionProxyAPIView: it answers the imported session in full.
+    // Only the API knows whether the token shares a business session, which takes the business permissions too.
     permission: "create:sessions",
+    alsoNeeds: ["read:sessions"],
     run: (args) => importSharedSession(args),
   },
 ];

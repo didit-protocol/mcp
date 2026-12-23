@@ -34,6 +34,8 @@ export interface RegisteredTool {
    * it has no per-role check.
    */
   permission: string | readonly string[] | null;
+  /** What the endpoint asks for on top of `permission`: each entry too, a set by any one of its permissions. */
+  alsoNeeds?: readonly (string | readonly string[])[];
   /** Runs a call. The routing ids and blank optional arguments are already removed (index.ts). */
   run(args: Record<string, any>): Promise<unknown>;
   /**
@@ -65,6 +67,11 @@ export function registeredAnnotations(tool: RegisteredTool, title: string) {
 /** The permission entries of a set of tools, in the shape of permissions.ts's table. */
 export function permissionsOf(tools: readonly RegisteredTool[]): Record<string, string | readonly string[] | null> {
   return Object.fromEntries(tools.map((tool) => [tool.def.name, tool.permission]));
+}
+
+/** What a set of tools needs on top of `permission`, in the shape of permissions.ts's table. */
+export function alsoNeededBy(tools: readonly RegisteredTool[]): Record<string, readonly (string | readonly string[])[]> {
+  return Object.fromEntries(tools.flatMap((tool) => (tool.alsoNeeds ? [[tool.def.name, tool.alsoNeeds]] : [])));
 }
 
 /** A name lookup over a set of tools; a name registered twice is a programming error. */

@@ -11,11 +11,10 @@ import { argsDigest } from "../dist/audit-log.js";
 
 delete process.env.DIDIT_ACCESS_TOKEN;
 
-const AUTH = "https://apx.didit.me/auth/v2";
 const API = "https://verification.didit.me/v3";
 const ORG = "1f0e6b7a-4c2d-4e11-9a3b-8d5f2c6e0a10";
 const APP = "2b7d9c4e-6a1f-4b83-8c2d-9e0f1a2b3c40";
-const API_KEY = "recorded-application-api-key";
+const ACCOUNT_CHECK = `${API}/organization/${ORG}/application/${APP}/apis/bank/account-check/`;
 const PROVIDER_KEY = "provider-read-only-key-123456";
 const scope = { accessToken: "tok-user", organizationId: ORG, applicationId: APP };
 const inScope = (run) => requestContext.run(scope, run);
@@ -32,8 +31,6 @@ function stubFetch(t, routes) {
   return { calls };
 }
 
-const keyRoute = { [`${AUTH}/organizations/${ORG}/applications/${APP}`]: { body: { uuid: APP, client_secret: API_KEY } } };
-
 const CHECK_BODY = {
   country: "NGA",
   account: { account_number: "0123456789", bank_code: "058" },
@@ -42,23 +39,29 @@ const CHECK_BODY = {
   consent: true,
 };
 
-test("account check posts to the public API with the application key and sends the body untouched", async (t) => {
+test("account check runs on the person's own sign-in and sends the body untouched", async (t) => {
   const result = { result: "match", account: "******6789" };
-  const { calls } = stubFetch(t, { ...keyRoute, [`${API}/bank/account-check/`]: { body: result } });
+  const { calls } = stubFetch(t, { [ACCOUNT_CHECK]: { body: result } });
   assert.deepEqual(await inScope(() => accountCheck(CHECK_BODY)), result);
-  const call = calls.at(-1);
-  assert.equal(call.url.href, `${API}/bank/account-check/`);
+  assert.equal(calls.length, 1);
+  const [call] = calls;
+  assert.equal(call.url.href, ACCOUNT_CHECK);
   assert.equal(call.method, "POST");
-  assert.equal(call.headers["x-api-key"], API_KEY);
-  assert.equal(call.headers.Authorization, undefined);
+  assert.equal(call.headers.Authorization, "Bearer tok-user");
+  assert.equal(call.headers["x-api-key"], undefined);
   assert.deepEqual(JSON.parse(call.body), CHECK_BODY);
-  assert.ok(!call.url.pathname.includes("/apis/"), "there is no console proxy for the account check");
+});
+
+test("account check on an API key connection goes to the public API with its key", async (t) => {
+  const { calls } = stubFetch(t, { [`${API}/bank/account-check/`]: { body: { result: "match" } } });
+  await requestContext.run({ apiKey: "connection-key", organizationId: ORG, applicationId: APP }, () => accountCheck(CHECK_BODY));
+  assert.deepEqual(calls.map((call) => call.url.href), [`${API}/bank/account-check/`]);
+  assert.equal(calls[0].headers["x-api-key"], "connection-key");
 });
 
 test("account check keeps the consent refusal and the not-yet-available answer visible", async (t) => {
   const { calls } = stubFetch(t, {
-    ...keyRoute,
-    [`${API}/bank/account-check/`]: {
+    [ACCOUNT_CHECK]: {
       status: 400,
       body: { detail: "Account checks in this country need the account holder's explicit consent.", code: "invalid_account_input", field: "consent", reason: "required" },
     },

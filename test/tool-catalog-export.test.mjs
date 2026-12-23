@@ -63,6 +63,24 @@ test("every tool has a type from its annotations, and the counts add up", () => 
   assert.equal(destructive, tools.filter((tool) => tool.type === "destructive").length);
 });
 
+// The dispatcher refuses a role that lacks any of these, so the documentation has to be able to name them all.
+test("a tool whose endpoint checks more than one permission exports every one of them", () => {
+  const code = ["read:sessions", ["write:sessions", "write:api-keys"]];
+  const expected = {
+    didit_session_import_shared: ["read:sessions"],
+    didit_verify_account_check: [["write:bank-data", "write:api-keys"]],
+    didit_verify_email_check: code,
+    didit_verify_email_send: code,
+    didit_verify_phone_check: code,
+    didit_verify_phone_send: code,
+  };
+  for (const tools of [catalog.hosted.tools, catalog.profiles.all.tools]) {
+    const more = tools.filter((tool) => "also_needs" in tool);
+    assert.deepEqual(Object.fromEntries(more.map((tool) => [tool.name, tool.also_needs])), expected);
+    for (const tool of more) assert.equal(tool.permission, "create:sessions", tool.name);
+  }
+});
+
 test("a read tool is one the client may run without asking, a destructive one asks", async () => {
   const tools = await listed({});
   const byName = new Map(tools.map((tool) => [tool.name, tool]));

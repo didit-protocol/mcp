@@ -218,7 +218,7 @@ A server that verifies tokens locally instead of asking Didit for your role on e
 The hosted server also takes an **application API key** in place of a sign-in, for agents that run with no person present.
 Such a connection is one application with the key's own access, not a user with a role: see [Connect with an API key](#connect-with-an-api-key-headless-agents-and-ci).
 
-> The phone code pair, `didit_verify_phone_send` and `didit_verify_phone_check`, always calls the public phone API with the application's API key, because the console has no route for them.
+> The Bank data tools (`didit_bank_*`) always call the public Bank data API with the application's API key.
 > On a sign-in the MCP reads that key with your sign-in (a role with `create:sessions` and the `didit:management` scope, or an organization owner or admin for a local `didit_account_login` token); on an API key connection it uses the connection's own key.
 > The key is never returned, stored or logged.
 

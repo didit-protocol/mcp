@@ -1,8 +1,7 @@
-import { apiRequest, buildFormData, orgAppPath } from "../config";
+import { apiRequest, buildFormData, checkRequest, orgAppPath } from "../config";
 import type { RegisteredTool } from "./registry";
 import { DOCUMENT_TYPES } from "./shared-schema";
 import { ORG_APP_PROPS } from "../orgapp";
-import { applicationApiKeyHeaders } from "../app-api-key";
 import { DiditError, assertSafeWebhookUrl, pathSegment, requireFileSource } from "../security";
 import type { FileSource } from "../security";
 
@@ -10,7 +9,8 @@ import type { FileSource } from "../security";
 // /organization/{org}/application/{app}/apis/<check>/  (mirrors the console "manual checks"
 // feature). This lets these run with the user's OAuth Bearer + role permissions — no
 // app api-key. org/app resolve from the tool args via the request context (orgAppPath).
-// The email and phone codes are the exception: see the note above emailSend.
+// The email and phone codes and the bank account check are also public API routes with a path of their own,
+// which an API key connection calls: see checkRequest (config.ts).
 //
 // Every image input is a FileSource: a local absolute *_path (stdio/local runs) or
 // inline *_base64 content (hosted runs — e.g. Didit Copilot chat attachments).
@@ -35,12 +35,8 @@ export async function poaVerification(
   return apiRequest(orgAppPath("/apis/poa/"), { method: "POST", form });
 }
 
-/**
- * `POST /bank/account-check/` is a public product API: only an application x-api-key is accepted, and the
- * console proxy has no route for it, so it reads the key like the phone OTP pair (see app-api-key.ts).
- */
 export async function accountCheck(data: Record<string, any>): Promise<any> {
-  return apiRequest("/bank/account-check/", { method: "POST", json: data, headers: await applicationApiKeyHeaders() });
+  return checkRequest("/bank/account-check/", data);
 }
 
 export async function databaseValidation(data: Record<string, any>): Promise<any> {
@@ -152,26 +148,20 @@ export async function kybSelect({ tier = "basic", ...data }: Record<string, any>
   return apiRequest(orgAppPath(`/apis/kyb/${route}/`), { method: "POST", json: data });
 }
 
-// The email and phone codes are the exception to the proxy rule above: the console registers no
-// …/apis/{email,phone}/{send,check}/ proxy (all four answer 404), so these call the
-// public product APIs directly - {DIDIT_API_BASE_URL}/email/… and /phone/…
-// (service-didit-verification apis/urls.py and urls_v3.py, under the /v3/ API-key prefix).
-// Those views accept an application
-// x-api-key and refuse a user Bearer; app-api-key.ts resolves the key and explains why.
 export async function emailSend(data: Record<string, any>): Promise<any> {
-  return apiRequest("/email/send/", { method: "POST", json: data, headers: await applicationApiKeyHeaders() });
+  return checkRequest("/email/send/", data);
 }
 
 export async function emailCheck(data: Record<string, any>): Promise<any> {
-  return apiRequest("/email/check/", { method: "POST", json: data, headers: await applicationApiKeyHeaders() });
+  return checkRequest("/email/check/", data);
 }
 
 export async function phoneSend(data: Record<string, any>): Promise<any> {
-  return apiRequest("/phone/send/", { method: "POST", json: data, headers: await applicationApiKeyHeaders() });
+  return checkRequest("/phone/send/", data);
 }
 
 export async function phoneCheck(data: Record<string, any>): Promise<any> {
-  return apiRequest("/phone/check/", { method: "POST", json: data, headers: await applicationApiKeyHeaders() });
+  return checkRequest("/phone/check/", data);
 }
 
 // ── Schema pieces these tools share ─────────────────────────────────────────────────────────────
@@ -318,7 +308,8 @@ export const STANDALONE_DOCUMENT_TOOLS: readonly RegisteredTool[] = [
     },
     // The routing ids route the call; they are not part of the check.
     access: "write",
-    permission: "create:sessions", // POST /bank/account-check/ (api-key) after the same application read as the phone pair
+    permission: "create:sessions", // POST …/apis/bank/account-check/ → BankAccountCheckProxyAPIView
+    alsoNeeds: [["write:bank-data", "write:api-keys"]],
     run: ({ organization_id: _org, application_id: _app, ...body }) => accountCheck(body),
   },
   {
@@ -679,12 +670,6 @@ export const STANDALONE_AML_TOOLS: readonly RegisteredTool[] = [
 // ── The email and phone check tools (tools/registry.ts) ──────────────────────────────────
 // Each tool declares here what index.ts and permissions.ts used to keep in their name-keyed tables.
 // The definitions are listed where these tools always were, so the tool list does not change.
-const CODE_KEY_NOTE =
-  "Sends with the application's API key, so the caller's role needs create:sessions (Owner, Admin or Developer; an organization owner or admin with a local didit_account_login token), and an MCP sign-in needs the didit:management scope to read that key.";
-
-/** The same for the email tools, whose note points at the phone one. */
-const CODE_KEY_REFERENCE = "Uses the application's API key, like didit_verify_phone_send.";
-
 const PHONE_SEND_PROPS = {
   phone_number: { type: "string", description: "Phone number with country code (e.g. +1234567890)" },
   options: {
@@ -718,11 +703,14 @@ const PHONE_CHECK_PROPS = {
   ...CODE_CHECK_PROPS,
 } as const;
 
+/** CodeProxyAPIView: a later call acts on a code that is already pending, so it reads and changes verifications. */
+const CODE_ALSO_NEEDS = ["read:sessions", ["write:sessions", "write:api-keys"]] as const;
+
 export const STANDALONE_CONTACT_TOOLS: readonly RegisteredTool[] = [
   {
     def: {
       name: "didit_verify_email_send",
-      description: `Send a one-time verification code to an email address. Valid for 5 minutes. Billed per first delivered send; a sandbox application sends nothing. ${CODE_KEY_REFERENCE}`,
+      description: `Send a one-time verification code to an email address. Valid for 5 minutes. Billed per first delivered send; a sandbox application sends nothing.`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -747,13 +735,14 @@ export const STANDALONE_CONTACT_TOOLS: readonly RegisteredTool[] = [
     // Sends a code to the email address given.
     access: "write",
     openWorld: true,
-    permission: "create:sessions", // POST /email/send/ (api-key) after the same application read as the phone pair
+    permission: "create:sessions", // POST …/apis/email/send/ → EmailVerificationSendProxyAPIView
+    alsoNeeds: CODE_ALSO_NEEDS,
     run: (args) => emailSend(args),
   },
   {
     def: {
       name: "didit_verify_email_check",
-      description: `Verify the code sent to an email address. Maximum 3 attempts per code. Returns status Approved, Failed, Declined or 'Expired or Not Found', and what Didit knows about the address. ${CODE_KEY_REFERENCE}`,
+      description: `Verify the code sent to an email address. Maximum 3 attempts per code. Returns status Approved, Failed, Declined or 'Expired or Not Found', and what Didit knows about the address.`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -767,14 +756,15 @@ export const STANDALONE_CONTACT_TOOLS: readonly RegisteredTool[] = [
       },
     },
     access: "write",
-    permission: "create:sessions", // POST /email/check/ (api-key) after the same application read
+    permission: "create:sessions", // POST …/apis/email/check/ → EmailVerificationCheckProxyAPIView
+    alsoNeeds: CODE_ALSO_NEEDS,
     run: (args) => emailCheck(withActions(args)),
   },
   {
     def: {
       name: "didit_verify_phone_send",
       description:
-        `Send a one-time verification code to a phone number. Delivered on WhatsApp by default, falling back to SMS where WhatsApp cannot reach that country or number. The code lives the application's setting (1 to 15 minutes; expires_in in the answer). Returns request_id, verification_id and status: Success (a new code was sent), Retry (sent again while an earlier code for that number is still pending) or Blocked (the number was refused; see reason). Paid from the organization's balance, so a live application really delivers a message, and answers 403 until the organization's first top-up or when the balance is short; a sandbox application delivers nothing, for free. Repeated sends to one number can answer 429 with code PHONE_RATE_LIMITED. ${CODE_KEY_NOTE}`,
+        `Send a one-time verification code to a phone number. Delivered on WhatsApp by default, falling back to SMS where WhatsApp cannot reach that country or number. The code lives the application's setting (1 to 15 minutes; expires_in in the answer). Returns request_id, verification_id and status: Success (a new code was sent), Retry (sent again while an earlier code for that number is still pending) or Blocked (the number was refused; see reason). Paid from the organization's balance, so a live application really delivers a message, and answers 403 until the organization's first top-up or when the balance is short; a sandbox application delivers nothing, for free. Repeated sends to one number can answer 429 with code PHONE_RATE_LIMITED.`,
       inputSchema: {
         type: "object" as const,
         properties: { ...ORG_APP_PROPS, ...PHONE_SEND_PROPS },
@@ -784,14 +774,15 @@ export const STANDALONE_CONTACT_TOOLS: readonly RegisteredTool[] = [
     // Sends a code to the phone number given, on WhatsApp or by SMS.
     access: "write",
     openWorld: true,
-    permission: "create:sessions", // POST /phone/send/ (api-key) after the same application read
+    permission: "create:sessions", // POST …/apis/phone/send/ → PhoneVerificationSendProxyAPIView
+    alsoNeeds: CODE_ALSO_NEEDS,
     run: (args) => phoneSend(declared(args, PHONE_SEND_PROPS)),
   },
   {
     def: {
       name: "didit_verify_phone_check",
       description:
-        `Check the one-time code sent to a phone number and return what Didit knows about that number. The attempts per code (3 to 10) and its lifetime are the application's settings. Returns status Approved, Failed (with the attempts remaining), Declined, or 'Expired or Not Found' when that number has no code pending. A sandbox application accepts code 123456. ${CODE_KEY_NOTE}`,
+        `Check the one-time code sent to a phone number and return what Didit knows about that number. The attempts per code (3 to 10) and its lifetime are the application's settings. Returns status Approved, Failed (with the attempts remaining), Declined, or 'Expired or Not Found' when that number has no code pending. A sandbox application accepts code 123456.`,
       inputSchema: {
         type: "object" as const,
         properties: { ...ORG_APP_PROPS, ...PHONE_CHECK_PROPS },
@@ -799,7 +790,8 @@ export const STANDALONE_CONTACT_TOOLS: readonly RegisteredTool[] = [
       },
     },
     access: "write",
-    permission: "create:sessions", // POST /phone/check/ (api-key) after GET auth /organizations/{org}/applications/{app} → serializers/applications.py:100 blanks the key without it
+    permission: "create:sessions", // POST …/apis/phone/check/ → PhoneVerificationCheckProxyAPIView
+    alsoNeeds: CODE_ALSO_NEEDS,
     run: (args) => phoneCheck(withActions(declared(args, PHONE_CHECK_PROPS))),
   },
 ];

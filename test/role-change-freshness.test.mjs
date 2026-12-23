@@ -51,7 +51,7 @@ const TOKEN = "header.payload.signature";
 const READER = ["read:webhooks", "read:sessions", "list:sessions", "read:applications", "list:applications", "list:members"];
 const ADMIN = [
   ...READER,
-  "write:webhooks", "delete:webhooks", "create:sessions", "write:sessions", "write:members",
+  "write:webhooks", "delete:webhooks", "create:sessions", "write:sessions", "write:members", "write:bank-data",
   // The reads the fan-out tests below use: an Admin reads users, analytics and the audit log.
   "read:users", "list:users", "read:analytics", "list:analytics", "read:audit-logs", "list:audit-logs",
 ];
@@ -79,6 +79,10 @@ const ROLE_SCRIPTS = {
   removed: { name: "Reader", permissions: [] },
   // Still a member, with a custom role that carries only one of the two permissions a GET accepts.
   custom: { name: "Session Reader", permissions: ["read:sessions"] },
+  // Still creates and reads sessions, but no longer changes them or bank data.
+  creator: { name: "Session Creator", permissions: ["create:sessions", ...READER] },
+  // What the checks a person runs on their own sign-in need, and nothing else.
+  checker: { name: "Checker", permissions: ["create:sessions", "read:sessions", "write:api-keys"] },
   // No longer in the organisation: service-didit-auth answers `org_role: null` for it.
   absent: { name: null, permissions: [] },
 };
@@ -125,9 +129,10 @@ function introspected(requestedOrg, token) {
     sub: "5bfe5319-625d-487c-a9c3-8f3cf50750b8",
     identifier: "member@example.test",
     claims: [],
-    scope: "didit:verification didit:management",
+    scope: grantedScope,
     exp: Math.floor(Date.now() / 1000) + 3600,
   };
+  if (!requestedOrg && signedInAs) return { ...base, ...signedInAs };
   if (!requestedOrg) return { ...base, org_role: null, org_permissions: [], accessible_applications: [] };
 
   const member = membershipOf(requestedOrg);
@@ -165,8 +170,22 @@ const forbid = () =>
   json({ detail: "You do not have permission to perform this action.", code: "permission_denied", missing_permissions: [] }, 403);
 // A 403 the session create answers for a reason that is not the role (balance, plan), or null.
 let sessionRefusal = null;
+/** The checks a person runs on their own sign-in, by path, and what the next one is refused with. */
+const personChecks = [];
+let checkRefusal = null;
+/** What the person granted the connection, and what the connect introspection says of a token verified for an organization. */
+const BOTH_SCOPES = "didit:verification didit:management";
+let grantedScope = BOTH_SCOPES;
+let signedInAs = null;
+/** Every request for an application, the one that answers its key among them. */
+const applicationReads = [];
 
 function reset() {
+  personChecks.length = 0;
+  checkRefusal = null;
+  grantedScope = BOTH_SCOPES;
+  signedInAs = null;
+  applicationReads.length = 0;
   organization.role = "admin";
   organization.accessibleApplications = [APP];
   organization.apps = [{ uuid: APP, name: "Primary" }];
@@ -205,6 +224,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (body.requested_org) liveQuestions.push(body.requested_org);
     return json(introspected(body.requested_org, body.token));
   }
+  if (/\/organizations\/(me\/)?[^/]+\/applications\/[^/]+\/?$/.test(path)) applicationReads.push(path);
   const identifier = "member@example.test";
   if (path.endsWith("/auth/v2/users/me/")) return json({ identifier });
   const members = new URL(url).pathname.match(/^\/auth\/v2\/organizations\/([^/]+)\/members\/$/);
@@ -270,6 +290,12 @@ globalThis.fetch = async (url, init = {}) => {
     sessionOnlyCalls.push({ action, method: init.method ?? "GET", role: organization.role });
     if (!sessionReadable()) return forbid();
     return json({ session_id: sessionId, status: "Approved" });
+  }
+  const personCheck = path.match(/^https:\/\/api\.example\.test\/v3\/organization\/[^/]+\/application\/[^/]+\/apis\/(.+)\/$/);
+  if (personCheck) {
+    personChecks.push(personCheck[1]);
+    if (checkRefusal) return json(checkRefusal, 403);
+    return json({ status: "Success" });
   }
   if (path === "https://api.example.test/v3/session/") {
     sessionPosts.push({ at: Date.now(), role: organization.role });
@@ -478,6 +504,128 @@ test("a demotion reaches didit_session_create, whose endpoint accepts create:ses
     assert.equal(sessionPosts.length, 1, "the create must never reach the backend after the demotion");
     assert.match(demotedText, /Reader/);
     assert.match(demotedText, /'create:sessions' or 'write:sessions'/, "the refusal names both privileges the endpoint accepts");
+  } finally {
+    server.close();
+  }
+});
+
+test("a demotion that keeps create:sessions still stops the checks that need more", async () => {
+  reset();
+  const ids = { organization_id: ORG, application_id: APP };
+  const checks = [
+    ["didit_verify_email_send", { email: "person@example.test" }, "email/send", "write:sessions"],
+    ["didit_verify_account_check", { country: "ESP", account: { iban: "ES9121000418450200051332" }, holder: { full_name: "A Person" } }, "bank/account-check", "write:bank-data"],
+  ];
+  const server = await connect();
+  try {
+    for (const [tool, args, path, lost] of checks) {
+      personChecks.length = 0;
+      organization.role = "admin";
+      const asAdmin = await callTool(server, tool, { ...ids, ...args });
+      assert.equal(refused(asAdmin), false, `an Admin runs ${tool}, got: ${text(asAdmin)}`);
+      assert.deepEqual(personChecks, [path]);
+
+      organization.role = "creator";
+      const demoted = await callTool(server, tool, { ...ids, ...args });
+      evidence.push({ step: `Demoted, ${tool}`, result: refused(demoted) ? "refused" : "allowed", text: text(demoted) });
+      assert.equal(refused(demoted), true, `${tool} must be refused after the demotion`);
+      assert.deepEqual(personChecks, [path], "and the call must never reach the backend, whose copy of the role is older");
+      assert.match(text(demoted), new RegExp(lost));
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test("a sign-in granted only didit:verification runs every check, and no application key is read", async () => {
+  reset();
+  grantedScope = "didit:verification";
+  organization.role = "checker";
+  const checks = [
+    ["didit_verify_email_send", { email: "person@example.test" }, "email/send"],
+    ["didit_verify_email_check", { email: "person@example.test", code: "123456" }, "email/check"],
+    ["didit_verify_phone_send", { phone_number: "+34600000000" }, "phone/send"],
+    ["didit_verify_phone_check", { phone_number: "+34600000000", code: "123456" }, "phone/check"],
+    ["didit_phone_validate", { phone_number: "+34600000000" }, "phone/validate"],
+    ["didit_verify_account_check", { country: "ESP", account: { iban: "ES9121000418450200051332" }, holder: { full_name: "A Person" } }, "bank/account-check"],
+    ["didit_session_import_shared", { share_token: "jwt", trust_review: false, workflow_id: WORKFLOW }, "session/import-shared"],
+  ];
+  const server = await connect("header.verification-only.signature");
+  try {
+    for (const [tool, args] of checks) {
+      const done = await callTool(server, tool, { organization_id: ORG, application_id: APP, ...args });
+      assert.equal(refused(done), false, `${tool}, got: ${text(done)}`);
+    }
+    assert.deepEqual(personChecks, checks.map(([, , path]) => path));
+    assert.deepEqual(applicationReads, []);
+  } finally {
+    server.close();
+  }
+});
+
+test("a role in another organization is never called a change of the role the connection signed in with", async () => {
+  reset();
+  second.visible = true;
+  second.role = "creator";
+  signedInAs = { organization_id: ORG, org_role: "Admin", org_permissions: ADMIN, accessible_applications: [APP] };
+  const send = (server, organization_id, application_id) =>
+    callTool(server, "didit_verify_email_send", { organization_id, application_id, email: "person@example.test" });
+  const server = await connect("header.two-organizations.signature");
+  try {
+    const elsewhere = await send(server, ORG2, APP2);
+    assert.equal(refused(elsewhere), true);
+    assert.match(text(elsewhere), /Ask an organization owner or admin to grant/);
+    assert.doesNotMatch(text(elsewhere), /changed it/);
+
+    organization.role = "creator";
+    const demoted = await send(server, ORG, APP);
+    assert.equal(refused(demoted), true);
+    assert.match(text(demoted), /An owner or admin changed it/);
+    assert.deepEqual(personChecks, []);
+  } finally {
+    server.close();
+  }
+});
+
+test("a refusal naming permissions the role does not have is passed on, never called a role delay", async () => {
+  const importShared = (server) =>
+    callTool(server, "didit_session_import_shared", { organization_id: ORG, application_id: APP, share_token: "jwt", trust_review: false, workflow_id: WORKFLOW });
+  const detail = "Importing a business verification needs the create:businesses or write:api-keys privilege.";
+  const server = await connect();
+  try {
+    reset();
+    checkRefusal = { detail, code: "permission_denied", missing_permission: "create:businesses", missing_permissions: ["create:businesses", "write:api-keys"] };
+    const business = await importShared(server);
+    assert.deepEqual(personChecks, ["session/import-shared"]);
+    assert.equal(refused(business), true);
+    assert.ok(text(business).includes(detail), `the API's own reason reaches the model, got: ${text(business)}`);
+    assert.doesNotMatch(text(business), /600 seconds|10 minutes/);
+
+    // One the role has now: the API still decides from its older copy.
+    checkRefusal = { detail: "You do not have permission to perform this action.", code: "permission_denied", missing_permissions: ["read:sessions"] };
+    const stale = await importShared(server);
+    assert.equal(refused(stale), true);
+    assert.match(text(stale), /600 seconds|10 minutes/);
+  } finally {
+    server.close();
+  }
+});
+
+test("a phone code refused before the first top-up says so, never that a role is still on its way", async () => {
+  // OrganizationDetail.PHONE_VERIFICATION_TOP_UP_REQUIRED_MESSAGE, answered with no code.
+  const detail =
+    "To protect against abuse, phone verification is disabled until your organization has a paid plan or makes its " +
+    "first top-up. You can still test it for free on a sandbox application.";
+  reset();
+  grantedScope = "didit:verification";
+  checkRefusal = { detail };
+  const server = await connect();
+  try {
+    const sent = await callTool(server, "didit_verify_phone_send", { organization_id: ORG, application_id: APP, phone_number: "+34600000000" });
+    assert.deepEqual(personChecks, ["phone/send"]);
+    assert.equal(refused(sent), true);
+    assert.ok(text(sent).includes(detail), `the API's own reason reaches the model, got: ${text(sent)}`);
+    assert.doesNotMatch(text(sent), /600 seconds|10 minutes|different role/);
   } finally {
     server.close();
   }

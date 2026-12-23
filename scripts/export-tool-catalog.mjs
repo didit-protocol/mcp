@@ -30,6 +30,7 @@ import { createServer } from "../dist/index.js";
 import { TOOL_PERMISSIONS } from "../dist/permissions.js";
 import { SERVER_VERSION } from "../dist/config.js";
 import { parseSelection } from "../dist/toolsets.js";
+import { REGISTERED_TOOLS_ALSO_NEED } from "../dist/tools/registered.js";
 import { isDiscoveryToolName } from "../dist/tools/discovery.js";
 
 /** tools/list, and the server instructions, as one kind of caller sees them. */
@@ -79,6 +80,9 @@ function describe(tool) {
     // views, and `read:sessions` or `list:sessions` on a read the backend accepts either way. A single
     // permission stays a string, so only the rows that really accept more than one change shape.
     permission: permissionOf(TOOL_PERMISSIONS[tool.name] ?? null),
+    // What the role must hold as well: every entry, and any one permission of an entry that is a set. Only on
+    // the tools whose endpoint makes more than one check, so a reader of `permission` alone knows there is more.
+    ...(REGISTERED_TOOLS_ALSO_NEED[tool.name] ? { also_needs: REGISTERED_TOOLS_ALSO_NEED[tool.name].map(permissionOf) } : {}),
     required: [...(tool.inputSchema?.required ?? [])].sort(),
   };
 }

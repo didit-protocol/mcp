@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AUTH, APP, ORG, OA, SESSION, backend, call, refusal, request } from "./helpers/console-call.mjs";
+import { APP, ORG, OA, SESSION, backend, call, refusal, request } from "./helpers/console-call.mjs";
 import { searchSessions } from "../dist/tools/search.js";
 
 // The session tools against the contract of the session endpoints: exact method, path, query and
@@ -171,17 +171,14 @@ test("sharing names the application the token is for", async (t) => {
   ]);
 });
 
-test("importing a shared session authenticates as the application", async (t) => {
-  const calls = backend(t, ({ path }) => (path.startsWith(AUTH) ? { client_secret: "application-key" } : {}));
+test("importing a shared session runs on the person's own sign-in", async (t) => {
+  const calls = backend(t);
   await call("didit_session_import_shared", { share_token: "jwt", trust_review: false, workflow_id: "wf", vendor_data: "u1" });
-  assert.deepEqual(request(calls.at(-1)), {
-    method: "POST",
-    path: "/session/import-shared/",
-    query: {},
-    body: { share_token: "jwt", trust_review: false, workflow_id: "wf", vendor_data: "u1" },
-  });
-  assert.equal(calls.at(-1).headers["x-api-key"], "application-key");
-  assert.equal(calls.at(-1).headers.Authorization, undefined);
+  assert.deepEqual(calls.map(request), [
+    { method: "POST", path: `${OA}/apis/session/import-shared/`, query: {}, body: { share_token: "jwt", trust_review: false, workflow_id: "wf", vendor_data: "u1" } },
+  ]);
+  assert.match(calls[0].headers.Authorization, /^Bearer /);
+  assert.equal(calls[0].headers["x-api-key"], undefined);
 });
 
 test("an import can be undone, only when confirmed, and can ask for a higher limit", async (t) => {

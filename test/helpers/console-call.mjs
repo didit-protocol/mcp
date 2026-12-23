@@ -4,7 +4,6 @@ import { DiditError } from "../../dist/security.js";
 import { REGISTERED_TOOLS } from "../../dist/tools/registered.js";
 
 export const API = "https://verification.didit.me/v3";
-export const AUTH = "https://apx.didit.me/auth/v2";
 export const ORG = "1f0e6b7a-4c2d-4e11-9a3b-8d5f2c6e0a10";
 export const APP = "2b7d9c4e-6a1f-4b83-8c2d-9e0f1a2b3c40";
 export const SESSION = "0c1a3b0e-7c1d-4a2e-9d51-2f8f5c3a1b0d";

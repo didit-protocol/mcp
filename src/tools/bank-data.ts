@@ -7,7 +7,7 @@ import type { RegisteredTool } from "./registry";
 // Bank data and Bank Link: the public `/v3/bank/` API of service-didit-verification, built against the
 // OpenAPI document `mintlify-docs/openapi-25.json` (tag "Bank Data"; every operation below is in it, and the
 // `x-didit-sdk` method names give the resource and verb of each tool name). Every operation is authenticated
-// with the application's `x-api-key` (never the caller's user Bearer), exactly like the `didit_verify_*` tools.
+// with the application's `x-api-key` (never the caller's user Bearer): see app-api-key.ts.
 //
 // Names are `didit_bank_<resource>_<verb>` and every write ends in a suffix the Copilot gates with an approval card
 // (`_create`, `_delete`; didit-ai-assistant `src/mastra/tools/destructive.ts`): a POST that starts something is

@@ -48,7 +48,7 @@ test("relative URL templates encode identifiers before interpolation", () => {
     const path = relative(root, file.fileName);
     // These parameters compose already-built resource paths, not identifier slots.
     if (name === "resource" && (
-      (path === "config.ts" && ["orgAppPath", "orgPath"].includes(enclosingFunction(expression))) ||
+      (path === "config.ts" && ["orgAppPath", "orgPath", "checkRequest"].includes(enclosingFunction(expression))) ||
       (path === "tools/members.ts" && enclosingFunction(expression) === "authPath")
     )) return true;
     // Network sections and subject resources are fixed runtime-allowlisted values.

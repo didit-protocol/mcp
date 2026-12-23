@@ -1,27 +1,16 @@
 import { DIDIT_AUTH_BASE_URL, apiRequest, requestContext, resolveApplicationId, resolveOrganizationId } from "./config";
 import { DiditError, pathSegment } from "./security";
 
-// The application API key behind the public email and phone endpoints (codes, number validation).
-//
-// `POST /email/…`, `/phone/send/`, `/phone/check/` and `/phone/validate/` are public product APIs, not console
-// endpoints. Their only permission class is `IsValidClient` (service-didit-verification
-// `core/permissions.py:183`), which accepts an introspected credential carrying NO
-// `identifier`: an application `x-api-key`. A user Bearer always carries one
-// (service-didit-auth `authorizations/processors/tokens.py:265`), so it is refused there.
-//
-// The other standalone tools reach their APIs through the console's user-Bearer proxy
-// (`/organization/{org}/application/{app}/apis/<check>/`, gated on `create:sessions`),
-// but that proxy registers only aml, id-verification, poa, kyb/*, phone-risk,
-// email-risk, ip-risk and fraud-check (`applications/urls.py:1486-1573`): there is no
-// `…/apis/phone/send/` or `…/apis/phone/check/`, and both answer 404 on staging and
-// production. The application API key is therefore the only credential that works.
+// The application API key behind the public Bank data API (`/v3/bank/…`, tools/bank-data.ts), which takes an
+// application `x-api-key` and refuses a person's Bearer. No other tool needs the key: every standalone check,
+// the email and phone codes included, runs on the caller's own credential (checkRequest, config.ts).
 //
 // The MCP reads it the two supported ways the auth service hands it to a user:
 //   1. The console's application read, `GET /organizations/{org}/applications/{app}`
 //      (`organizations/views/application.py:86`): `read:applications` to read it at all,
 //      and `client_secret` is blanked unless the role holds `create:sessions`
-//      (`organizations/serializers/applications.py:100`), the same permission every other
-//      standalone tool needs. It only takes console-client tokens, which MCP sign-ins are.
+//      (`organizations/serializers/applications.py:100`). It only takes console-client tokens,
+//      which MCP sign-ins are.
 //   2. When that read is refused outright (a local `didit_account_login` token is minted for
 //      the user's own application, not the console), the membership read
 //      `GET /organizations/me/{org}/applications/{app}/` returns it as `api_key`
@@ -69,7 +58,7 @@ export async function applicationApiKey(): Promise<string> {
         ...error.shape,
         code: "missing_scope",
         hint:
-          "These tools send the code with the application's API key, and reading it needs the " +
+          "The Bank data tools use the application's API key, and reading it needs the " +
           "didit:management scope, which this sign-in was not granted. Sign in to the Didit MCP " +
           "connector again with didit:management as well as didit:verification.",
       });
@@ -82,7 +71,7 @@ export async function applicationApiKey(): Promise<string> {
       code: "missing_scope",
       message: "Didit returned no API key for this application to your sign-in.",
       hint:
-        "These tools send the code with the application's API key, which Didit only shows to a role " +
+        "The Bank data tools use the application's API key, which Didit only shows to a role " +
         "holding create:sessions (Owner, Admin and Developer have it). A console browser session cannot " +
         "read a live application's key where the console hides it: sign in through the Didit MCP " +
         "connector instead.",
@@ -103,7 +92,7 @@ async function ownerOrAdminApplicationKey(path: string): Promise<unknown> {
       throw new DiditError({
         ...error.shape,
         hint:
-          "These tools send the code with the application's API key, and this sign-in cannot read it. " +
+          "The Bank data tools use the application's API key, and this sign-in cannot read it. " +
           "Through the Didit MCP connector it needs a role with create:sessions (Owner, Admin or " +
           "Developer); with a local didit_account_login token, an organization owner or admin.",
       });

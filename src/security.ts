@@ -31,6 +31,8 @@ export interface DiditErrorShape {
   sso_organization?: { name?: string; slug?: string };
   /** On a 403 from the API: whether its body blames the caller's role (see isRoleRefusal). */
   role_refusal?: boolean;
+  /** The permissions a role refusal names as missing: all of them, or the set of which any one is enough. */
+  missing_permissions?: string[];
 }
 
 /**
@@ -746,13 +748,14 @@ export function statusToCode(status: number): string {
  * Whether a 403 body blames the caller's role: service-didit-verification's PermissionRequired answers
  * `code: "permission_denied"` (core/exceptions.py) and DRF's default refusal is a bare `{detail}`. Any
  * other code (insufficient_credits, plan_upgrade_required, …) or a reason under `error` (the live AML
- * balance check) is a refusal no role change fixes.
+ * balance check) is a refusal no role change fixes. So is the lock on phone codes before an organization's
+ * first top-up, the one such refusal without a code (phone_send_entitlement_error, apis/views/phone.py).
  */
 export function isRoleRefusal(body: any): boolean {
   if (!body || typeof body !== "object" || Array.isArray(body)) return true;
   if (typeof body.code === "string" && body.code) return body.code === "permission_denied";
 
-  return typeof body.error !== "string";
+  return typeof body.error !== "string" && !(typeof body.detail === "string" && /\bfirst top-up\b/i.test(body.detail));
 }
 
 /** Per-status remediation hint so the model knows what to do next. */

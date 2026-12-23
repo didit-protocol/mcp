@@ -2,7 +2,7 @@
 // their definitions, annotates them and dispatches to them from here, and permissions.ts takes
 // their permission entries from here. An area moves here in one change, with its entries removed
 // from the name-keyed tables in the same change (test/tool-registry.test.mjs holds that).
-import { byName, permissionsOf, type RegisteredTool } from "./registry";
+import { alsoNeededBy, byName, permissionsOf, type RegisteredTool } from "./registry";
 import { WEBHOOK_TOOLS } from "./webhooks";
 import { WORKFLOW_TOOLS } from "./workflows";
 import {
@@ -42,3 +42,4 @@ const AREAS: readonly (readonly RegisteredTool[])[] = [WEBHOOK_TOOLS, BRANDING_T
 export const REGISTERED_TOOL_LIST: readonly RegisteredTool[] = AREAS.flat();
 export const REGISTERED_TOOLS = byName(REGISTERED_TOOL_LIST);
 export const REGISTERED_TOOL_PERMISSIONS = permissionsOf(REGISTERED_TOOL_LIST);
+export const REGISTERED_TOOLS_ALSO_NEED = alsoNeededBy(REGISTERED_TOOL_LIST);

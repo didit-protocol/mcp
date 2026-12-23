@@ -416,6 +416,23 @@ test("didit_account_login and didit_account_verify_2fa sign the local server in 
   });
 });
 
+test("a check that takes an API key or a person runs on the kept login itself, never on the application's key", async () => {
+  await withCredentialsFile(async () => {
+    await withLocalServer(newAccountBackend, async (client, seen) => {
+      await client.callTool({ name: "didit_account_login", arguments: { email: "dev@acme.test", password: "pw" } });
+      const scope = { organization_id: ORG, application_id: LIVE };
+      const result = await client.callTool({ name: "didit_phone_validate", arguments: { ...scope, phone_number: "+34600000000" } });
+      assert.notEqual(result.isError, true, result.content[0].text);
+
+      const [sent] = seen.filter(({ url }) => url.includes("/phone/validate/"));
+      assert.equal(new URL(sent.url).pathname, `/v3/organization/${ORG}/application/${LIVE}/apis/phone/validate/`);
+      assert.equal(sent.headers.Authorization, `Bearer ${jwt("login")}`);
+      assert.ok(seen.every(({ headers }) => !("x-api-key" in headers)));
+      assert.ok(seen.every(({ url }) => !/\/applications\/[0-9a-f-]{36}\/?$/.test(new URL(url).pathname)), "the key was read");
+    });
+  });
+});
+
 test("a login that needs a second factor keeps nothing until it is finished", async () => {
   await withCredentialsFile(async (file) => {
     const backend = (url) =>

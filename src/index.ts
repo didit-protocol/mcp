@@ -112,6 +112,7 @@ import type { WakeshiftHooks } from "./wakeshift";
 import { auditToolCall } from "./audit-log";
 import {
   acceptedPermissions,
+  permissionsAllow,
   currentAccessRefusal,
   decidePermission,
   isAuthenticationSetup,
@@ -1709,9 +1710,9 @@ export function createServer(
   let liveChecked = false;
   // The organization the live check answered for and what it answered, once the call has passed it.
   let openOrganization: { organizationId: string; access: OrganizationAccess } | undefined;
-  // The live answer positively carries a permission this tool accepts: the connection may be
-  // ahead of the verification service's own cached copy. Kept for the error path below.
-  let liveConfirmed = false;
+  // The permissions of the live answer, once they carry everything this tool needs: the connection may
+  // be ahead of the verification service's own cached copy. Kept for the error path below.
+  let livePermissions: readonly string[] | undefined;
   // Staff tools are exempt from the membership check: a staff caller reads a customer organization it
   // is not a member of, so the live answer is `org_role: null` by design (introspection-verifier.ts).
   // The staff gate is the verification service's, re-decided on every staff endpoint call
@@ -1751,11 +1752,13 @@ export function createServer(
         permissionFor: wakeshift?.permissionAs(name),
         access,
         applicationId: liveApplication,
-        signedInPermissions,
+        // They describe the organization the token was verified for: about another one they say nothing.
+        signedInPermissions: tokenOrg?.toLowerCase() === liveOrganization.toLowerCase() ? signedInPermissions : [],
       });
       if (refusal) return refuse(refusal);
-      const acceptedNow = acceptedPermissions(wakeshift?.permissionAs(name) ?? name);
-      liveConfirmed = acceptedNow.length > 0 && (access.permissions ?? []).some((p) => acceptedNow.includes(p));
+      if (access.permissions && permissionsAllow(wakeshift?.permissionAs(name) ?? name, access.permissions)) {
+        livePermissions = access.permissions;
+      }
       openOrganization = { organizationId: liveOrganization, access };
     }
   }
@@ -1876,7 +1879,7 @@ export function createServer(
     // this tool: refuse here with the permission named (the backend would 403 anyway). When the
     // live answer above has just decided the call, it is the current one and this cached verdict
     // (up to MCP_INTROSPECTION_CACHE_TTL_MS old) must not refuse a role the person has now.
-    if (permission === "deny" && !liveChecked) throw missingPermissionError(wakeshift?.permissionAs(name) ?? name);
+    if (permission === "deny" && !liveChecked) throw missingPermissionError(wakeshift?.permissionAs(name) ?? name, authInfo?.scopes);
 
     // include_details / include_media / compact shape the result below; the handler never sees them.
     const shaping = splitResponseFlags(name, args);
@@ -2074,15 +2077,19 @@ export function createServer(
       const explained = privilegedRefusal(name, callArgs, authInfo);
       if (explained) return { content: [{ type: "text" as const, text: `Error [${shape.code}]: ${explained}` }], isError: true };
     }
-    // the caller's CURRENT membership carries a permission this tool accepts (the live
+    // the caller's CURRENT membership carries the permissions this tool needs (the live
     // answer above said so), but service-didit-verification decides permissions from its own
     // introspection cache, INTROSPECT_CACHE_TIMEOUT = 600 s (core/utils/authentication.py), and
     // refuses with a bare 403 until it expires. Say what that means instead of passing it on. The
     // copy names no change of its own: the connect introspection answers without permissions, so a
     // raised role cannot be told apart from a stale downstream copy, and a 403 for another reason
     // must not be reported as a promotion. A 403 whose body names another reason (no balance, a plan
-    // gate) is passed on as it is: called a role delay, it sent the agent into identical retries.
-    if (liveConfirmed && !isAuthenticationSetup(name) && shape.status === 403 && shape.role_refusal !== false) {
+    // gate) is passed on as it is: called a role delay, it sent the agent into identical retries. So is
+    // one that names permissions the current membership does not carry either, for what only the API
+    // knows the call needs (importing a shared business session).
+    const missingNow = shape.missing_permissions ?? [];
+    const roleDelay = missingNow.length === 0 || missingNow.some((permission) => livePermissions?.includes(permission));
+    if (livePermissions && roleDelay && !isAuthenticationSetup(name) && shape.status === 403 && shape.role_refusal !== false) {
       return refuse(
         `Didit's verification service refused ${name}, although your current role in this organization carries ` +
           "the permission it needs. That service keeps its own copy of a role for up to 10 minutes (600 seconds), so a " +
