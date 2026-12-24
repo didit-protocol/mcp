@@ -195,7 +195,8 @@ export const ORG_MEMBER_TOOLS: readonly RegisteredTool[] = [
         required: ["emails", "app_ids"],
       },
     },
-    access: "write",
+    // Lets new people into the organization: a client asks before running it.
+    access: "destructive",
     openWorld: true,
     permission: "write:members", // POST auth /organizations/{org}/members/invite/ → member.py:394
     routingIds: true,
@@ -219,7 +220,8 @@ export const ORG_MEMBER_TOOLS: readonly RegisteredTool[] = [
         required: ["member_id"],
       },
     },
-    access: "write",
+    // Can raise what a person may do, or block them: a client asks before running it.
+    access: "destructive",
     permission: "write:members", // PATCH auth /organizations/{org}/members/{id}/ → member.py:76
     routingIds: true,
     run: ({ organization_id, application_id: _app, ...data }) => updateMember(data.member_id, data, organization_id),

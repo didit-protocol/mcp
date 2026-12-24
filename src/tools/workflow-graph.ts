@@ -18,6 +18,7 @@ import {
   UNVERIFIED_SETTINGS_NOTE,
 } from "./feature-config";
 import { pendingDraftOf, storedWorkflowGraph, WORKFLOW_IDS_NOTE } from "./settings";
+import { summarizeConfig } from "./workflow-summary";
 
 // Node/graph ("branching") workflows. The console drives these through dedicated endpoints on
 // the verification-settings resource — the flat `features: [...]` list the older workflow tools
@@ -40,30 +41,6 @@ interface Scope {
 // overflows the model's context and makes edits fragile. We (a) summarize big config values when
 // returning a graph, and (b) edit graphs by applying small ops to the FULL graph SERVER-SIDE, so
 // the allow-lists never round-trip through a tool parameter and are preserved byte-for-byte.
-const MAX_VALUE_CHARS = 800;
-
-function summarizeValue(v: any): any {
-  const s = (() => {
-    try {
-      return JSON.stringify(v);
-    } catch {
-      return "";
-    }
-  })();
-  if (s.length <= MAX_VALUE_CHARS) return v;
-  if (Array.isArray(v)) return { _omitted: true, _type: "array", _items: v.length, _bytes: s.length };
-  if (v && typeof v === "object") {
-    return { _omitted: true, _type: "object", _keys: Object.keys(v).length, _bytes: s.length, _sample_keys: Object.keys(v).slice(0, 8) };
-  }
-  return { _omitted: true, _bytes: s.length };
-}
-
-function summarizeConfig(config: any): any {
-  if (!config || typeof config !== "object") return config;
-  const out: Record<string, any> = {};
-  for (const [k, v] of Object.entries(config)) out[k] = summarizeValue(v);
-  return out;
-}
 
 /** A structure-only view: node ids/types/features/labels/next/branches kept; large config values
  *  replaced with `{_omitted, _bytes, …}` markers so the response stays small. */
@@ -360,6 +337,26 @@ export async function annotateAgeAssurance(payload: any): Promise<any> {
   };
 }
 
+const AML_DEFAULT_SOURCES_SEMANTICS =
+  "These AML steps set no aml_field_sources. That is the default, not a missing setting: the step " +
+  "takes the name and the other details from whichever of these the workflow has before it. A step " +
+  "that screens a person: what ID Verification read. A step that screens a company (aml_entity_type, " +
+  "or by default in a business workflow): what KYB Registry found. Either one: a Document AI field " +
+  "keyed full_name, date_of_birth, nationality or document_number, with no mapping shown here. The " +
+  "name is always part of it: without one the step reports that it could not screen. Never say the " +
+  "name was not screened, and never add a step to supply it, because of an empty aml_field_sources. " +
+  "Map a source only when none of those runs before the AML step, or to screen a different value.";
+
+/** What an AML step that maps no source of its own screens. `{}` alone was explained to customers as
+ *  "AML does not use the name" (prod 21/23-dec). */
+function amlInputs(graph: any): { aml_inputs?: { default_sources: string[]; semantics: string } } {
+  const defaults = Object.entries<any>(graph?.nodes ?? {})
+    .filter(([, node]) => node?.feature === "AML" && !Object.keys(node.config?.aml_field_sources ?? {}).length)
+    .map(([id]) => id);
+
+  return defaults.length ? { aml_inputs: { default_sources: defaults, semantics: AML_DEFAULT_SOURCES_SEMANTICS } } : {};
+}
+
 /** GET the current graph for a workflow, plus its status/version and whether it's editable.
  *  Large feature configs are SUMMARIZED by default (set includeConfig to get them verbatim) so
  *  the response never overflows context. */
@@ -376,15 +373,16 @@ export async function getWorkflowGraph(
     ]);
     if (!res || typeof res !== "object") return res;
     const age_assurance = ageAssurance(res.graph);
+    const notes = { returned_data, age_assurance };
+    // These go first: a large graph is cut from the end.
+    const first = { ...draft, ...amlInputs(res.graph) };
 
-    // The draft goes first: a large graph is cut from the end.
-    if (includeConfig || !res.graph) return { ...draft, ...res, returned_data, age_assurance };
+    if (includeConfig || !res.graph) return { ...first, ...res, ...notes };
 
     return {
-      ...draft,
+      ...first,
       ...res,
-      returned_data,
-      age_assurance,
+      ...notes,
       graph: summarizeGraph(res.graph),
       config_summarized: true,
       hint:

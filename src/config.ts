@@ -41,6 +41,9 @@ export function permissionMode(): "shadow" | "enforce" | "off" {
 export const DIDIT_AUTH_BASE_URL = process.env.DIDIT_AUTH_BASE_URL || "https://apx.didit.me/auth/v2";
 export const DIDIT_API_BASE_URL = process.env.DIDIT_API_BASE_URL || "https://verification.didit.me/v3";
 
+/** The most a JSON body may be, in bytes, on a route that reads it before knowing who sent it. */
+export const SMALL_JSON_BODY = 100 * 1024;
+
 // ── Hosted (HTTP/OAuth) mode configuration ─────────────────────────────────
 // Only used by src/http.ts. The defaults target Didit production; every value is
 // overridable per environment. service-didit-auth is the OAuth Authorization Server.

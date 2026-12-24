@@ -49,6 +49,7 @@ import {
   MCP_PUBLIC_DISCOVERY,
   MCP_PAYMENTS_PATH,
   SERVER_FEATURES,
+  SMALL_JSON_BODY,
   requestContext,
 } from "./config";
 import { connectPage } from "./connect-page";
@@ -163,8 +164,8 @@ function mountWakeshift(app: express.Express): WakeshiftFor | undefined {
         "or unset both variables to run without agent wakes.",
     );
   }
-  // The raw body is what's signed, so these routes read it themselves, before express.json.
-  const readBody = express.text({ type: () => true, limit: MAX_EVENT_BODY_BYTES });
+  // The raw body is what's signed, so these routes read it themselves.
+  const readBody = express.text({ type: () => true, limit: MAX_EVENT_BODY_BYTES, inflate: false });
   for (const route of wakeshift.routes) {
     app.post(route.path, (req, res) => {
       readBody(req, res, async (err?: any) => {
@@ -205,9 +206,9 @@ export async function createHttpApp(): Promise<express.Express> {
   const app = express();
   // First, so every answer below can go out compressed (compress.ts).
   app.use(...compressResponses());
-  // Before the body parser: a body it rejects never reaches a route, and that refusal is exactly the
-  // kind a connector's failure leaves behind (auth/refusal-log.ts). Only these exact paths, so every
-  // request is logged once, under the path it was sent to.
+  // Before the body parsers (each route's own): a body one rejects never reaches the handler, and that
+  // refusal is exactly the kind a connector's failure leaves behind (auth/refusal-log.ts). Only these
+  // exact paths, so every request is logged once, under the path it was sent to.
   const hostedPaths = new Set(["/mcp", MCP_PAYMENTS_PATH, ...profileEndpointPaths()]);
   // The bare address is also a page: a request there is a connector's unless it is a page view.
   const isConnectorRequest = (req: express.Request): boolean =>
@@ -223,12 +224,8 @@ export async function createHttpApp(): Promise<express.Express> {
   // This narrowly scoped capability URL authenticates itself; no MCP Bearer required.
   app.get(SESSION_PDF_DOWNLOAD_PATH, downloadSessionPdf);
   app.get(SESSION_SIGNATURE_DOWNLOAD_PATH, downloadSessionSignatureFile);
-  // Signed by the Didit backend, not by an MCP Bearer; before express.json, which would consume the body.
+  // Signed by the Didit backend, not by an MCP Bearer.
   const wakeshiftFor = mountWakeshift(app);
-  // Base64 file inputs (*_base64 tool params, 15MB decoded cap + ~33% base64
-  // overhead) must fit in the JSON-RPC body. Overridable per environment.
-  app.use(express.json({ limit: process.env.MCP_JSON_BODY_LIMIT || "25mb" }));
-
   // CORS so browser-based MCP clients (MCP Inspector, the Claude web connector, etc.)
   // can reach /mcp and the discovery endpoints cross-origin. MCP authenticates with a
   // Bearer token (no cookies), so reflecting the request origin is safe. The OPTIONS
@@ -349,6 +346,12 @@ export async function createHttpApp(): Promise<express.Express> {
     });
   };
 
+  // No body is read on a route that does not take one, and none is inflated: a compressed one is
+  // answered 415. The upload limit is only for a caller who has signed in: base64 file inputs
+  // (*_base64 tool params, 15MB decoded cap + ~33% base64 overhead) must fit in the JSON-RPC body.
+  const uploadBody = express.json({ limit: process.env.MCP_JSON_BODY_LIMIT || "25mb", inflate: false });
+  const smallBody = express.json({ limit: SMALL_JSON_BODY, inflate: false });
+
   for (const endpoint of endpoints) {
     // The SDK turns all verifier server errors into HTTP 500. Verify once before handing it
     // the result so we can answer transient failures here and keep the SDK's normal challenges.
@@ -384,20 +387,34 @@ export async function createHttpApp(): Promise<express.Express> {
     // OAuth challenge. These three methods disclose only the server name, version, capabilities
     // and supported versions; the tool catalog and every tool call stay behind the bearer check.
     // A batched (array) body has no top-level `method`, so it always takes the authenticated path.
+    //
+    // Naming the method means reading the body before sign-in, so only a small one is read: a
+    // request that declares a larger one is checked for its Bearer first, like any other.
     const maybeBearerAuth: express.RequestHandler = (req, res, next) => {
-      if (MCP_PUBLIC_DISCOVERY) {
-        const method = (req.body as { method?: unknown } | undefined)?.method;
-        if (typeof method === "string" && PUBLIC_DISCOVERY_METHODS.has(method)) return next();
-      }
       // An application API key (api-key-connection.ts) may come in the header the Didit API
       // itself uses. It is verified exactly like one sent as a Bearer; an Authorization header,
       // when both are present, wins.
-      const apiKey = req.headers["x-api-key"];
-      if (!req.headers.authorization && typeof apiKey === "string" && apiKey.trim()) {
-        req.headers.authorization = `Bearer ${apiKey.trim()}`;
-      }
+      const authenticate = () => {
+        const apiKey = req.headers["x-api-key"];
+        if (!req.headers.authorization && typeof apiKey === "string" && apiKey.trim()) {
+          req.headers.authorization = `Bearer ${apiKey.trim()}`;
+        }
+        return bearerAuthFor(req, res, next);
+      };
 
-      return bearerAuthFor(req, res, next);
+      if (!MCP_PUBLIC_DISCOVERY) return authenticate();
+
+      const declared = Number(req.headers["content-length"]);
+      const signsIn = Boolean(req.headers.authorization || req.headers["x-api-key"]);
+      const readFirst = declared <= SMALL_JSON_BODY || (Number.isNaN(declared) && !signsIn);
+      if (!readFirst) return authenticate();
+
+      smallBody(req, res, (err?: unknown) => {
+        if (err) return next(err);
+        const method = (req.body as { method?: unknown } | undefined)?.method;
+        if (typeof method === "string" && PUBLIC_DISCOVERY_METHODS.has(method)) return next();
+        return authenticate();
+      });
     };
     // API keys connect to the full catalog only. A reduced profile is a reviewed app with its own
     // sign-in (the ChatGPT app), and its data boundary is defined for a person's connection.
@@ -414,7 +431,8 @@ export async function createHttpApp(): Promise<express.Express> {
 
     // Stateless Streamable HTTP: a fresh server + transport per request avoids
     // JSON-RPC id collisions across concurrent clients and needs no ALB affinity.
-    app.post(addresses, maybeBearerAuth, keyOnlyOnFullProfile, async (req, res) => {
+    // The body is read only here, after sign-in (a parser leaves one already read alone).
+    app.post(addresses, maybeBearerAuth, keyOnlyOnFullProfile, uploadBody, async (req, res) => {
       // MCP 2026-07-28 dual-era dispatch: modern requests pin their protocol
       // version on every message and skip the initialize handshake; anything
       // else takes the legacy Streamable HTTP transport below, unchanged.

@@ -1,5 +1,5 @@
 import { X509Certificate } from "node:crypto";
-import { Agent, fetch as undiciFetch } from "undici";
+import { Agent, fetch as undiciFetch, FormData as UndiciFormData } from "undici";
 import { AUTH_MTLS_CERT, AUTH_MTLS_KEY } from "./config";
 
 /**
@@ -41,6 +41,21 @@ function keepAliveDispatcher(): Agent {
   return sharedKeepAliveAgent;
 }
 
+/** The init undici's own fetch understands. It only knows its own FormData: one built with Node's
+ *  global class is sent as the text "[object FormData]", and the API answers 415 to every upload. */
+function undiciInit(init: RequestInit | undefined, dispatcher: Agent): Parameters<typeof undiciFetch>[1] {
+  const options = { ...(init as Parameters<typeof undiciFetch>[1]), dispatcher };
+  if (!(init?.body instanceof FormData)) return options;
+
+  const body = new UndiciFormData();
+  for (const [name, value] of init.body) {
+    if (typeof value === "string") body.append(name, value);
+    else body.append(name, value, value.name);
+  }
+
+  return { ...options, body };
+}
+
 /** Outbound fetch with a persistent keep-alive connection pool. Falls back to `globalThis.fetch`
  *  whenever a test or caller has replaced it. */
 export const keepAliveFetch: typeof fetch = (input, init) => {
@@ -49,7 +64,7 @@ export const keepAliveFetch: typeof fetch = (input, init) => {
   }
   return undiciFetch(
     input as Parameters<typeof undiciFetch>[0],
-    { ...(init as Parameters<typeof undiciFetch>[1]), dispatcher: keepAliveDispatcher() },
+    undiciInit(init, keepAliveDispatcher()),
   ) as unknown as Promise<Response>;
 };
 
@@ -72,8 +87,8 @@ export function authDispatcher(certPem = AUTH_MTLS_CERT, keyPem = AUTH_MTLS_KEY)
 export function fetchThrough(dispatcher: Agent | undefined): typeof fetch {
   if (!dispatcher) return (input, init) => keepAliveFetch(input, init);
 
-  return ((input: Parameters<typeof undiciFetch>[0], init?: Parameters<typeof undiciFetch>[1]) =>
-    undiciFetch(input, { ...init, dispatcher })) as unknown as typeof fetch;
+  return ((input: Parameters<typeof undiciFetch>[0], init?: RequestInit) =>
+    undiciFetch(input, undiciInit(init, dispatcher))) as unknown as typeof fetch;
 }
 
 /** This deployment's auth fetch, built from the environment on first use. */

@@ -142,8 +142,9 @@ export const WEBHOOK_TOOLS: readonly RegisteredTool[] = [
         required: ["label", "url", "subscribed_events"],
       },
     },
-    // Registers an endpoint outside Didit that Didit then delivers verification data to.
-    access: "write",
+    // Registers an endpoint outside Didit that Didit then delivers verification data to: a client
+    // asks before running it.
+    access: "destructive",
     openWorld: true,
     permission: "write:webhooks", // POST …/webhook/destinations/ → webhook_destinations.py:112
     run: (args) => createDestination(args),

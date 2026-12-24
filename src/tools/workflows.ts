@@ -23,6 +23,7 @@ import {
   setWorkflowGraph,
   validateWorkflowGraph,
 } from "./workflow-graph";
+import { summarizeWorkflow } from "./workflow-summary";
 import { COMPACT_PROP } from "../response-shaping";
 
 // The workflow tools: settings (tools/settings.ts), the graph (tools/workflow-graph.ts) and the
@@ -182,7 +183,7 @@ export const WORKFLOW_TOOLS: readonly RegisteredTool[] = [
     // Overwrites the workflow's settings.
     access: "destructive",
     permission: "write:workflows", // PATCH …/verification-settings/{uuid}/ → verification_settings.py:219
-    run: ({ workflow_id, ...data }) => updateWorkflow(workflow_id, data),
+    run: async ({ workflow_id, ...data }) => summarizeWorkflow(await updateWorkflow(workflow_id, data)),
   },
   {
     def: {
@@ -220,7 +221,11 @@ export const WORKFLOW_TOOLS: readonly RegisteredTool[] = [
     access: "read",
     permission: ["read:workflows", "list:workflows"], // per-app fan-out over the list endpoint
     routingIds: true,
-    run: (args) => searchWorkflows(args),
+    run: async (args) => {
+      const found = await searchWorkflows(args);
+
+      return { ...found, results: found.results.map(summarizeWorkflow) };
+    },
   },
   {
     def: {

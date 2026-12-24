@@ -13,8 +13,12 @@ import assert from "node:assert/strict";
 process.env.MCP_RESOURCE_URI = "https://mcp.didit.me/mcp";
 process.env.DIDIT_OIDC_DISCOVERY_URL = "https://business.didit.me/.well-known/oauth-authorization-server";
 process.env.MCP_JSON_BODY_LIMIT = "1kb";
+process.env.MCP_OAUTH_INTROSPECT_URL = "https://auth.example.test/introspect/";
 
 globalThis.fetch = async (url) => {
+  if (String(url) === process.env.MCP_OAUTH_INTROSPECT_URL) {
+    return new Response(JSON.stringify({ active: true, sub: "u-1", token_use: "mcp", exp: Math.floor(Date.now() / 1000) + 3600 }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
   assert.equal(String(url), process.env.DIDIT_OIDC_DISCOVERY_URL);
   return new Response(
     JSON.stringify({
@@ -29,7 +33,7 @@ globalThis.fetch = async (url) => {
 const require = createRequire(import.meta.url);
 const { createHttpApp } = require("../dist/http.js");
 
-function post(server, path, raw) {
+function post(server, path, raw, headers = {}) {
   const { port } = server.address();
   return new Promise((resolve, reject) => {
     const req = http.request(
@@ -38,7 +42,7 @@ function post(server, path, raw) {
         port,
         path,
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers },
       },
       (res) => {
         let body = "";
@@ -52,6 +56,9 @@ function post(server, path, raw) {
   });
 }
 
+// The parser only reads the body of someone who has signed in.
+const SIGNED_IN = { Authorization: "Bearer person.access.token" };
+
 async function withServer(t) {
   const app = await createHttpApp();
   const server = app.listen(0);
@@ -63,7 +70,7 @@ async function withServer(t) {
 test("a malformed JSON body answers a JSON-RPC Parse error, never Express HTML", async (t) => {
   const server = await withServer(t);
 
-  const res = await post(server, "/mcp", '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{');
+  const res = await post(server, "/mcp", '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{', SIGNED_IN);
 
   assert.equal(res.status, 400);
   assert.match(res.headers["content-type"], /^application\/json/);
@@ -77,7 +84,7 @@ test("a malformed JSON body answers a JSON-RPC Parse error, never Express HTML",
 test("a body over the configured limit answers a JSON-RPC error, never Express HTML", async (t) => {
   const server = await withServer(t);
 
-  const res = await post(server, "/mcp", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", padding: "x".repeat(4096) }));
+  const res = await post(server, "/mcp", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", padding: "x".repeat(4096) }), SIGNED_IN);
 
   assert.equal(res.status, 413);
   assert.match(res.headers["content-type"], /^application\/json/);

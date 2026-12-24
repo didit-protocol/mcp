@@ -50,6 +50,10 @@ const INITIALIZE = {
   params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-ai", version: "1" } },
 };
 
+/** A person who has signed in: only their body is read, so only theirs can be refused by the parser. */
+const SIGNED_IN = { Authorization: "Bearer person.access.token" };
+const active = () => json({ active: true, sub: "u-1", organization_id: "org-1", token_use: "mcp", exp: Math.floor(Date.now() / 1000) + 3600 });
+
 /** One request; `raw` sends exactly those bytes, otherwise `body` is JSON-encoded. */
 function request(server, { method = "POST", path = "/mcp", body, raw, headers = {} } = {}) {
   const { port } = server.address();
@@ -289,10 +293,10 @@ test("an Accept header the transport cannot answer is logged as such", async () 
 });
 
 test("a body the JSON parser rejects is logged, even though no route ever ran", async () => {
-  introspection = () => json({ active: false });
+  introspection = active;
   await withApp(async (server) => {
     const { answer, lines } = await refusalsOf(() =>
-      request(server, { raw: '{"jsonrpc": "2.0",', headers: { "User-Agent": "Claude-User/1.0" } }),
+      request(server, { raw: '{"jsonrpc": "2.0",', headers: { ...SIGNED_IN, "User-Agent": "Claude-User/1.0" } }),
     );
 
     assert.equal(answer.status, 400);
@@ -304,17 +308,17 @@ test("a body the JSON parser rejects is logged, even though no route ever ran", 
 });
 
 test("a body over the size limit and a charset the parser cannot read are logged too", async () => {
-  introspection = () => json({ active: false });
+  introspection = active;
   process.env.MCP_JSON_BODY_LIMIT = "1kb";
   try {
     await withApp(async (server) => {
-      const oversized = await refusalsOf(() => request(server, { raw: JSON.stringify({ pad: "x".repeat(4096) }) }));
+      const oversized = await refusalsOf(() => request(server, { raw: JSON.stringify({ pad: "x".repeat(4096) }), headers: SIGNED_IN }));
       assert.equal(oversized.answer.status, 413);
       assert.equal(oversized.lines.length, 1, JSON.stringify(oversized.lines));
       assert.equal(oversized.lines[0].reason, "bad_request");
 
       const charset = await refusalsOf(() =>
-        request(server, { raw: JSON.stringify(INITIALIZE), headers: { "Content-Type": "application/json; charset=iso-8859-1" } }),
+        request(server, { raw: JSON.stringify(INITIALIZE), headers: { ...SIGNED_IN, "Content-Type": "application/json; charset=iso-8859-1" } }),
       );
       assert.equal(charset.answer.status, 415);
       assert.equal(charset.lines.length, 1, JSON.stringify(charset.lines));
@@ -473,7 +477,9 @@ test("a stored refusal says its reason and status in the text, in one fixed shap
     lines.push(...(await run({ server, request: { body: INITIALIZE } })));
     lines.push(...(await run({ server, request: { body: INITIALIZE, headers: { Authorization: "Bearer person.access.token" } } })));
     lines.push(...(await run({ server, request: { method: "GET" } })));
-    lines.push(...(await run({ server, request: { raw: '{"jsonrpc": "2.0",' } })));
+    introspection = active;
+    const signedIn = { Authorization: "Bearer another.access.token" };
+    lines.push(...(await run({ server, request: { raw: '{"jsonrpc": "2.0",', headers: signedIn } })));
 
     const bodies = lines.map((line) => line.body);
 
@@ -481,13 +487,13 @@ test("a stored refusal says its reason and status in the text, in one fixed shap
       "hosted request refused: missing_credential status=401 credential=none",
       "hosted request refused: credential_refused status=401 credential=authorization",
       "hosted request refused: unsupported_method status=405 credential=none",
-      "hosted request refused: bad_request status=400 credential=none",
+      "hosted request refused: bad_request status=400 credential=authorization",
     ]);
     // Countable the way the issue counted in production: the status is in the text the store keeps,
     // so a filter for `401` matches the two 401s and nothing else.
     assert.equal(countIn(bodies, "status=401"), 2);
     assert.equal(countIn(bodies, "status=405"), 1);
-    assert.equal(countIn(bodies, "credential=authorization"), 1);
+    assert.equal(countIn(bodies, "credential=authorization"), 2);
     assert.equal(countIn(bodies, "hosted request refused: "), 4);
   });
 });
