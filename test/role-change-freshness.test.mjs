@@ -841,6 +841,13 @@ test("a fan-out whose every organisation is left out says so instead of reportin
       body.left_out_note,
       /^Left out 2 organizations: Acme \(you are no longer a member of it\), Acme Two \(you are no longer a member of it\); nothing was read from them\.$/,
     );
+    // Asked for in an order, which is a filter: refused, and the removed access is the reason, not the order.
+    for (const ordering of ["-created_at", "status"]) {
+      const ordered = await callTool(server, "didit_session_search", { limit: "5", ordering });
+      assert.equal(refused(ordered), true, text(ordered));
+      assert.ok(text(ordered).includes(body.left_out_note), text(ordered));
+    }
+    assert.deepEqual(sessionLists.map((l) => l.org), []);
   } finally {
     console.log(JSON.stringify({ finding: "every organisation left out", table: evidence }, null, 2));
     server.close();

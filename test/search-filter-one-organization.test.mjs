@@ -101,13 +101,15 @@ for (const name of Object.entries(SEARCHES).flat()) {
     assert.ok(asked.every((call) => call.query.search === PERSON));
   });
 
-  test(`${name}: without a filter every organization is read, and only the row limit is sent`, async () => {
+  test(`${name}: without a filter every organization is read, and nothing the caller wrote but the row limit is sent`, async () => {
     const asked = stubFetch(TWO);
     const { isError, text } = await callTool(name, { limit: name.endsWith("_list") ? "7" : 7 });
 
     assert.equal(isError, false, text);
     assert.deepEqual(orgsAsked(asked), [ACME, BETA]);
-    for (const call of asked) assert.deepEqual(call.query, { limit: "7" });
+    // Verifications also carry this server's own order, a constant: never anything the caller wrote.
+    const sent = name.includes("session") ? { limit: "7", ordering: "-created_at" } : { limit: "7" };
+    for (const call of asked) assert.deepEqual(call.query, sent);
   });
 }
 
@@ -153,11 +155,11 @@ test("application_ids in two organizations do not take a filter to both", async 
 // that says what to name, never an empty result, and the filter reaches nobody.
 
 let sessions = 0;
-async function hostedConnection() {
+async function hostedConnection(claims = {}) {
   const state = { access: undefined };
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const send = clientTransport.send.bind(clientTransport);
-  const authInfo = { token: `header.hosted-${sessions++}.signature`, clientId: "test", scopes: [] };
+  const authInfo = { token: `header.hosted-${sessions++}.signature`, clientId: "test", scopes: [], ...claims };
   clientTransport.send = (message, options) => send(message, { ...options, authInfo });
   const server = createServer({ hosted: true, liveAccess: async (_token, org) => state.access(org) });
   await server.connect(serverTransport);
@@ -287,6 +289,36 @@ test("a local server's default organization and application count as named for a
     delete process.env.MCP_DEFAULT_ORG;
     delete process.env.MCP_DEFAULT_APP;
   }
+});
+
+test("a local server's default application alone is read by itself, in the organization that has it", async () => {
+  process.env.MCP_DEFAULT_APP = "acme-2";
+  try {
+    for (const name of ["didit_session_list", "didit_case_list", "didit_transaction_list", "didit_vendor_user_list"]) {
+      const asked = stubFetch(TWO);
+      const { isError, text } = await callTool(name, { search: PERSON });
+
+      assert.equal(isError, false, text);
+      assert.deepEqual(asked.map((call) => [call.org, call.app]), [[ACME, "acme-2"]], name);
+    }
+  } finally {
+    delete process.env.MCP_DEFAULT_APP;
+  }
+});
+
+test("a hosted sign-in for one organization does not decide where a filter goes, and is not told that every organization is listed", async () => {
+  const connection = await hostedConnection({ extra: { organization_id: ACME } });
+  const asked = stubFetch(TWO);
+  const { isError, text } = await connection.call(opens(TWO), "didit_session_list", { search: PERSON });
+  assert.equal(isError, true, text);
+  assert.deepEqual(asked, []);
+  assert.match(text, /application_id beta-1, /);
+  assert.doesNotMatch(text, /every organization/);
+
+  const unfiltered = await connection.call(opens(TWO), "didit_session_list", {});
+  await connection.close();
+  assert.equal(unfiltered.isError, false, unfiltered.text);
+  assert.deepEqual(orgsAsked(asked), [ACME]);
 });
 
 test("an ordered search is told to name the application, because an organization alone is refused again", async () => {

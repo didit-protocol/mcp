@@ -224,8 +224,9 @@ async function decideFilterOrganization(
   if (stated.organization_id && stated.application_id) return;
   const organization = await organizationForFilter({ ...args, ...stated });
   store.filterOrganization = organization;
-  // With an application named, the call reads that application; without one, no default may leave the organization.
-  if (store.organizationId || !stated.application_id) store.organizationId = organization.orgId;
+  // With an application named, the call reads that application; without one, no default may leave the organization,
+  // and a local server's default application is read in the organization that has it.
+  if (store.organizationId || !routing.application_id) store.organizationId = organization.orgId;
 }
 
 // When a tool needs an org/app and the caller passed none (and the token carries none),

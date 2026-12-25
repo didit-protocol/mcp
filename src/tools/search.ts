@@ -2,7 +2,7 @@ import { APPLICATION_IDS_PROP, getOrgAppMap, mapWithConcurrency, namedApplicatio
 import { leftOutFields, liveReadableScopes } from "../live-access";
 import type { RegisteredTool } from "./registry";
 import { CASE_FILTER_PROPS, LAST_N_DAYS_PROP, SESSION_FILTER_PROPS, SESSION_SEARCH_DESCRIPTION, SESSION_STATUSES } from "./shared-schema";
-import { applyRelativeWindow } from "../dates";
+import { applyRelativeWindow, wholeDays } from "../dates";
 import { apiRequest, orgPath, requestContext, scopeChoiceLines } from "../config";
 import { assertSessionKindFilters, bothSessionKinds, listSessionsOfKind, newestFirst, SESSION_LIST_PATHS } from "./sessions";
 import { listTransactions } from "./transactions";
@@ -37,6 +37,24 @@ function createdAtMs(row: any): number {
   const v = row?.created_at ?? row?.created ?? row?.timestamp ?? row?.date;
   const t = v ? Date.parse(v) : NaN;
   return Number.isNaN(t) ? 0 : t;
+}
+
+/**
+ * The orders in which the session lists of several applications merge: each list is asked for its first N rows in
+ * that order, so the first N of the whole are among them.
+ */
+const SESSION_ORDERS = new Set(["created_at", "-created_at", "updated_at", "-updated_at"]);
+
+/** The rows of several lists in the order asked for, newest first when none is. Refused when a row does not show the time to order by. */
+function inOrder(rows: any[], ordering: string | undefined): any[] {
+  if (!ordering) return [...rows].sort((a, b) => createdAtMs(b) - createdAtMs(a));
+  const field = ordering.replace("-", "");
+  if (rows.some((row) => Number.isNaN(Date.parse(row[field])))) {
+    throw new DiditError({ code: "bad_request", message: `ordering works in one application here: these rows do not show ${field}. Name one with application_id.`, field: "ordering" });
+  }
+  const direction = ordering.startsWith("-") ? -1 : 1;
+
+  return [...rows].sort((a, b) => direction * (Date.parse(a[field]) - Date.parse(b[field])));
 }
 
 /**
@@ -108,7 +126,8 @@ async function severalOrganizations(orgs: OrgRef[], ordered: boolean): Promise<D
       "If nothing in the conversation says which, ask the person.\n" +
       (choices.length > 0 ? scopeChoiceLines(choices, readable.some((o) => o.appsError)) : "didit_context_get lists the organizations.") +
       (leftOut ? `\n${leftOut}` : "") +
-      "\nWithout any filter, the newest rows of every organization are listed.",
+      // A sign-in for one organization lists that one without a filter too.
+      (requestContext.getStore()?.organizationId ? "" : "\nWithout any filter, the newest rows of every organization are listed."),
   );
 }
 
@@ -169,6 +188,7 @@ async function aggregateSearch(
   listFn: ListFn,
   args: SearchArgs,
   orgResourcePath?: string,
+  mergeOrders: ReadonlySet<string> = new Set(),
 ): Promise<any> {
   const { organization_id, application_id, application_ids, limit: rawLimit, ...rawFilters } = args;
   const written = applyRelativeWindow(rawFilters); // last_n_days → date_from/date_to
@@ -218,26 +238,34 @@ async function aggregateSearch(
     if (leftOut && (named || !orgs.some((o) => o.apps.length > 0))) throw notSent(String(leftOut));
     if (!orgs.some((o) => o.apps.length > 0 || o.appsError)) throw notSent("the organization has no application you can open.");
   }
-  // An order holds within one application: the merge of several sorts by date.
-  if (filters.ordering) {
-    const scopes = orgs.flatMap((o) => o.apps.map((a) => ({ orgId: o.orgId, appId: a.appId })));
+  const asked: string | undefined = filters.ordering;
+  const scopes = orgs.flatMap((o) => o.apps.map((a) => ({ orgId: o.orgId, appId: a.appId })));
+  // Any other order holds within one application: only the database knows its rules. So does an offset
+  // with an order: each of several lists would skip its own rows.
+  if (asked && (scopes.length < 2 || !mergeOrders.has(asked) || filters.offset)) {
     if (scopes.length !== 1) {
-      throw new DiditError({ code: "bad_request", message: "ordering works in one application: name only one with application_id.", field: "ordering" });
+      const what = mergeOrders.has(asked) && filters.offset ? "ordering with an offset" : "ordering";
+      throw new DiditError({ code: "bad_request", message: `${what} works in one application: name only one with application_id.`, field: "ordering" });
     }
     const page = await runForScope(scopes[0].orgId, scopes[0].appId, () => listFn({ ...filters, limit }));
 
     return { results: rowsOf(page).slice(0, limit), aggregated: false, scanned_apps: 1, skipped_apps: 0, ...leftOutFields(leftOutOrganizations, leftOutApplications) };
   }
 
+  // Asked for by name: on its own the organization's list goes by `session_number`, which every application counts from 1.
+  if (mergeOrders.size > 0) filters.ordering ??= "-created_at";
+
   // Leaf calls that actually ran, and how many of them a role refused (403). Every scope
   // refused must not read as "no results" — see allDeniedError.
   let leafAttempts = 0;
   let deniedLeaves = 0;
   let failedLeaves = 0;
+  let skipped = 0;
   let firstDenial: DiditError | undefined;
   let firstFailure: DiditError | undefined;
   const noteGap = (error: unknown): void => {
     if (!isScopeGap(error)) throw error;
+    skipped++;
     if (isDenied(error)) {
       deniedLeaves++;
       firstDenial ??= error as DiditError;
@@ -307,7 +335,7 @@ async function aggregateSearch(
         return fanOutOrg(o);
       }
     });
-    const merged = batches.flat().sort((x, y) => createdAtMs(y) - createdAtMs(x)).slice(0, limit);
+    const merged = inOrder(batches.flat(), asked).slice(0, limit);
     const fatal = merged.length ? undefined : everyLeafFailed();
     if (fatal) throw fatal;
     return {
@@ -316,12 +344,13 @@ async function aggregateSearch(
       aggregated: true,
       scanned_orgs: orgs.length,
       via: fellBack ? `org-endpoint (per-app fallback for ${fellBack} org(s))` : "org-endpoint",
+      // An application whose own list could not be read either: its rows are missing.
+      ...(skipped > 0 ? { skipped_apps: skipped } : {}),
       ...leftOutFields(leftOutOrganizations, leftOutApplications),
     };
   }
 
   // No org endpoint (vendor directories) → per-app fan-out across every (org, app) pair.
-  let skipped = 0;
   const pairs = orgs.flatMap((o) => o.apps.map((a) => ({ o, a })));
   if (filtered && pairs.length === 0) {
     throw notSent("the applications of the organization could not be read. Retry in a moment, or name both organization_id and application_id.");
@@ -339,11 +368,10 @@ async function aggregateSearch(
       }));
     } catch (error) {
       noteGap(error);
-      skipped++;
       return [] as any[];
     }
   });
-  const merged = batches.flat().sort((x, y) => createdAtMs(y) - createdAtMs(x)).slice(0, limit);
+  const merged = inOrder(batches.flat(), asked).slice(0, limit);
   const fatal = merged.length ? undefined : everyLeafFailed();
   if (fatal) throw fatal;
   return {
@@ -357,10 +385,17 @@ async function aggregateSearch(
 }
 
 /** User verifications unless `session_kind` says otherwise; `all` merges both kinds. */
-export async function searchSessions({ session_kind, ...args }: SearchArgs): Promise<any> {
+export async function searchSessions(given: SearchArgs): Promise<any> {
+  const { args, date_note } = wholeDays(given);
+  const answer = await searchSessionKinds(args);
+
+  return date_note ? { ...answer, date_note } : answer;
+}
+
+async function searchSessionKinds({ session_kind, ...args }: SearchArgs): Promise<any> {
   assertSessionKindFilters(session_kind, args);
   const search = (kind: "user" | "business") =>
-    aggregateSearch((params) => listSessionsOfKind(kind, params), args, SESSION_LIST_PATHS[kind]);
+    aggregateSearch((params) => listSessionsOfKind(kind, params), args, SESSION_LIST_PATHS[kind], SESSION_ORDERS);
   if (session_kind !== "all") return search(session_kind ?? "user");
   // Each kind would skip or order its own rows: the merged list has neither an offset nor an order of its own.
   const oneKind = ["offset", "ordering"].find((field) => args[field]);

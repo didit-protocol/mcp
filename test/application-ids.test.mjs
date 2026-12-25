@@ -154,7 +154,7 @@ test("an order is kept when the call names one application, without its organiza
   assert.equal(answer.isError, undefined, answer.content[0].text);
   assert.deepEqual(read, ["app-b"]);
   const several = await withClient("ordering-token-2", (client) =>
-    client.callTool({ name: "didit_session_search", arguments: { application_ids: ["app-a", "app-b"], ordering: "-created_at" } }),
+    client.callTool({ name: "didit_session_search", arguments: { application_ids: ["app-a", "app-b"], ordering: "status" } }),
   );
   assert.match(several.content[0].text, /ordering works in one application/);
 });

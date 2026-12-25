@@ -10,6 +10,7 @@ import { createSessionPdfDownload } from "../session-pdf-download";
 import { createSignatureDownload } from "../signature-download";
 import { pathSegment, assertBoolean, assertSafeWebhookUrl, DiditError, narrowingFilters } from "../security";
 import { withoutScope } from "./compliance";
+import { wholeDays } from "../dates";
 import { COMPACT_PROP, INCLUDE_MEDIA_PROP } from "../response-shaping";
 
 // createSession stays on the wired developer /session/ endpoint (accepts the user Bearer via
@@ -105,7 +106,13 @@ export async function listSessionsOfKind(kind: SessionKind, params?: Record<stri
 
 /** One kind of session (user unless said otherwise), or with `all` both lists. */
 export async function listSessions(params?: Record<string, any>): Promise<any> {
-  const { session_kind, ...filters } = params ?? {};
+  const { args, date_note } = wholeDays(params ?? {});
+  const answer = await listSessionKinds(args);
+
+  return date_note ? { ...answer, date_note } : answer;
+}
+
+async function listSessionKinds({ session_kind, ...filters }: Record<string, any>): Promise<any> {
   assertSessionKindFilters(session_kind, filters);
   if (session_kind !== "all") return listSessionsOfKind(session_kind ?? "user", filters);
   const oneKind = ["offset", "ordering"].find((field) => filters[field]);
