@@ -5,6 +5,7 @@ import { DiditError, isRoleRefusal, parseErrorBody, statusToCode, statusToHint, 
 import type { FileSource, DiditErrorShape } from "./security";
 import type { ApiKeyScope } from "./api-key-connection";
 import type { LiveAccessReader } from "./live-access";
+import type { OrgRef } from "./orgapp";
 import type { OrganizationAccess } from "./permissions";
 
 // Single source of truth for the version: package.json (falls back if unreadable).
@@ -182,6 +183,9 @@ export interface RequestCredentials {
   scopeChoices?: ScopeChoice[];
   /** An organization's applications could not be listed, so `scopeChoices` may not be all of them. */
   scopeChoicesPartial?: boolean;
+  /** The one organization a call with a filter goes to, cut to the applications it names (set by the
+   *  dispatcher, tools/search.ts organizationForFilter). */
+  filterOrganization?: OrgRef;
   /** The permissions the dispatched tool accepts (permissions.ts): a cross-organisation fan-out
    *  judges each organisation it is about to read against them (live-access.ts). */
   acceptedPermissions?: readonly string[];
@@ -256,15 +260,6 @@ function scopeRequired(field: "organization_id" | "application_id"): DiditError 
             "applications, then pass application_id (or use a *_search tool to span all apps at once).",
     });
   }
-  const severalOrganizations = new Set(choices.map((choice) => choice.organizationId)).size > 1;
-  const lines = choices.slice(0, MAX_SCOPE_CHOICES).map((choice) => {
-    const name = choice.applicationName && choice.applicationName !== choice.applicationId ? choice.applicationName : "(no name)";
-    const mode = choice.mode ? ` (${choice.mode})` : "";
-    const organization = severalOrganizations && choice.organizationName ? ` (${choice.organizationName})` : "";
-
-    return `- ${name}${mode}: application_id ${choice.applicationId}, organization_id ${choice.organizationId}${organization}`;
-  });
-  const rest = choices.length - lines.length;
   const count = choices.length === 1 ? "1 application was found" : `this account has ${choices.length} applications`;
 
   return new DiditError({
@@ -274,11 +269,28 @@ function scopeRequired(field: "organization_id" | "application_id"): DiditError 
       `${field} is required for this operation: ${count} and the call named none. ` +
       "Retry the SAME call with the application_id and organization_id of the one meant. " +
       "If nothing in the conversation says which, ask the person.\n" +
-      lines.join("\n") +
-      (rest > 0 ? `\n- and ${rest} more: call didit_context_get for all of them.` : "") +
-      (store?.scopeChoicesPartial ? "\nThe applications of at least one organization could not be listed, so this may not be all of them." : "") +
+      scopeChoiceLines(choices, store?.scopeChoicesPartial) +
       "\ndidit_context_get returns the same list; a *_search tool spans every application at once.",
   });
+}
+
+/** The applications an error offers, one per line with both ids, and whether there may be more. */
+export function scopeChoiceLines(choices: readonly ScopeChoice[], partial = false): string {
+  const severalOrganizations = new Set(choices.map((choice) => choice.organizationId)).size > 1;
+  const lines = choices.slice(0, MAX_SCOPE_CHOICES).map((choice) => {
+    const name = choice.applicationName && choice.applicationName !== choice.applicationId ? choice.applicationName : "(no name)";
+    const mode = choice.mode ? ` (${choice.mode})` : "";
+    const organization = severalOrganizations && choice.organizationName ? ` (${choice.organizationName})` : "";
+
+    return `- ${name}${mode}: application_id ${choice.applicationId}, organization_id ${choice.organizationId}${organization}`;
+  });
+  const rest = choices.length - lines.length;
+
+  return (
+    lines.join("\n") +
+    (rest > 0 ? `\n- and ${rest} more: call didit_context_get for all of them.` : "") +
+    (partial ? "\nThe applications of at least one organization could not be listed, so this may not be all of them." : "")
+  );
 }
 
 export function resolveOrganizationId(explicit?: string): string {

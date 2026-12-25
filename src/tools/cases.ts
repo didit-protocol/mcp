@@ -166,6 +166,7 @@ export const CASE_TOOLS: readonly RegisteredTool[] = [
     permission: ["list:cases", "read:cases"], // GET …/cases/ → case_management.py:429
     run: (args) => listCases(args),
     spanAllApplications: (args) => searchCases(args),
+    oneOrganizationPerFilter: true,
   },
   {
     def: {

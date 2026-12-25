@@ -86,6 +86,7 @@ export const VENDOR_USER_TOOLS: readonly RegisteredTool[] = [
     permission: ["list:users", "read:users"], // GET …/vendor-users/ → vendor_user.py:283
     run: (args) => listUsers(args),
     spanAllApplications: (args) => searchVendorUsers(args),
+    oneOrganizationPerFilter: true,
   },
   {
     def: {

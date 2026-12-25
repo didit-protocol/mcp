@@ -681,6 +681,7 @@ export const SESSION_TOOLS: readonly RegisteredTool[] = [
     // GET …/sessions/ → application.py:161; the API also checks list:businesses for …/business-sessions/
     permission: ["list:sessions", "read:sessions", "list:businesses", "read:businesses"],
     spanAllApplications: (args) => searchSessions(args),
+    oneOrganizationPerFilter: true,
     run: (args) => listSessions(args),
   },
   {

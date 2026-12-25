@@ -632,6 +632,7 @@ export const TRANSACTION_TOOLS: readonly RegisteredTool[] = [
     permission: ["list:transactions", "read:transactions"], // GET …/transactions/ → transactions.py:278
     run: (args) => listTransactions(args),
     spanAllApplications: (args) => searchTransactions(args),
+    oneOrganizationPerFilter: true,
   },
   {
     def: {

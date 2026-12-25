@@ -1,9 +1,9 @@
-import { APPLICATION_IDS_PROP, getOrgAppMap, mapWithConcurrency, namedApplications, ORG_APP_PROPS, runForScope, OrgRef, AppRef } from "../orgapp";
+import { APPLICATION_IDS_PROP, getOrgAppMap, mapWithConcurrency, namedApplications, ORG_APP_PROPS, runForScope, scopeChoicesOf, OrgRef, AppRef } from "../orgapp";
 import { leftOutFields, liveReadableScopes } from "../live-access";
 import type { RegisteredTool } from "./registry";
 import { CASE_FILTER_PROPS, LAST_N_DAYS_PROP, SESSION_FILTER_PROPS, SESSION_SEARCH_DESCRIPTION, SESSION_STATUSES } from "./shared-schema";
 import { applyRelativeWindow } from "../dates";
-import { apiRequest, orgPath, requestContext } from "../config";
+import { apiRequest, orgPath, requestContext, scopeChoiceLines } from "../config";
 import { assertSessionKindFilters, bothSessionKinds, listSessionsOfKind, newestFirst, SESSION_LIST_PATHS } from "./sessions";
 import { listTransactions } from "./transactions";
 import { caseListParams, listCases } from "./cases";
@@ -81,13 +81,97 @@ interface SearchArgs {
 
 const searchLimit = (limit: number | undefined): number => Math.max(1, Math.min(limit ?? 20, MAX_LIMIT));
 
+/** Whether a call wrote this argument: a blank, or the offset of the first page, narrows nothing. */
+const isWritten = ([name, value]: [string, unknown]): boolean =>
+  value !== undefined && value !== null && value !== "" && !(name === "offset" && Number(value) === 0);
+
+/** What says where to read, which of two lists, how many rows and how to show them: no filter. */
+const NO_FILTER = new Set(["limit", "session_kind", "application_ids", "include_media", "include_details", "compact"]);
+
+/** Whether a search or list call carries a filter, whatever its name: a name can be typed as a status. */
+export const hasFilter = (args: Record<string, unknown> | undefined): boolean =>
+  Object.entries(args ?? {}).some((argument) => !NO_FILTER.has(argument[0]) && isWritten(argument));
+
+const notSent = (message: string, field = "application_id"): DiditError =>
+  new DiditError({ code: "application_required", field, message: `Nothing was searched: ${message}` });
+
+/** The refusal of a filter that could mean several organizations, with what the caller can open now. */
+async function severalOrganizations(orgs: OrgRef[], ordered: boolean): Promise<DiditError> {
+  const { readable, leftOutOrganizations, leftOutApplications } = await liveReadableScopes(orgs);
+  const choices = scopeChoicesOf(readable);
+  const leftOut = leftOutFields(leftOutOrganizations, leftOutApplications).left_out_note;
+
+  return notSent(
+    "a search with a filter reads one organization, and this call could mean several. " +
+      "Retry the SAME call with the application_id of the one meant" +
+      (ordered ? ". " : ", or with only its organization_id to search all its applications. ") +
+      "If nothing in the conversation says which, ask the person.\n" +
+      (choices.length > 0 ? scopeChoiceLines(choices, readable.some((o) => o.appsError)) : "didit_context_get lists the organizations.") +
+      (leftOut ? `\n${leftOut}` : "") +
+      "\nWithout any filter, the newest rows of every organization are listed.",
+  );
+}
+
+/** The caller's organizations as they are now. Without them no organization can be chosen. */
+async function organizationsNow(): Promise<OrgRef[]> {
+  try {
+    return await getOrgAppMap(true);
+  } catch (error) {
+    // A sign-in that is gone, a refusal and a throttle say what to do themselves.
+    if (error instanceof DiditError && (error.shape.status ?? 500) < 500) throw error;
+    throw notSent("your organizations could not be read just now. Retry in a moment, or name both organization_id and application_id.");
+  }
+}
+
+/**
+ * The ONE organization a call with a filter goes to, decided once, before anything is sent, on what the
+ * auth service answers now. Every organization that receives a filter can keep it in its own logs, and
+ * a filter often names a person. So anything unclear is refused, with what to name, and never answered
+ * with an empty result.
+ *
+ * - Applications named: the organization that has all of them.
+ * - Only an organization named: that one, when the caller belongs to it.
+ * - Nothing named: the caller's organization, when they have exactly one.
+ */
+export async function organizationForFilter(args: SearchArgs): Promise<OrgRef> {
+  const named = namedApplications(args.application_id, args.application_ids);
+  const all = await organizationsNow();
+  if (all.length === 0) throw notSent("this sign-in belongs to no organization.", "organization_id");
+
+  const wanted = args.organization_id?.trim().toLowerCase();
+  const orgs = wanted ? all.filter((o) => o.orgId.toLowerCase() === wanted) : all;
+  if (orgs.length === 0) {
+    throw notSent("organization_id is not one of your organizations. didit_context_get lists them; for another one, name its application_id too.", "organization_id");
+  }
+
+  if (!named) {
+    if (orgs.length > 1) throw await severalOrganizations(orgs, Boolean(args.ordering));
+
+    return orgs[0];
+  }
+  const holders = orgs
+    .map((o) => ({ ...o, apps: o.apps.filter((a) => named.has(a.appId.toLowerCase())) }))
+    .filter((o) => o.apps.length > 0);
+  const found = new Set(holders.flatMap((o) => o.apps.map((a) => a.appId.toLowerCase())));
+  if (found.size < named.size) {
+    throw notSent(
+      "an application this call names was not found in your organizations" +
+        (orgs.some((o) => o.appsError) ? ", and the applications of at least one could not be read" : "") +
+        ". Check the id with didit_context_get, or name one application_id together with its organization_id.",
+    );
+  }
+  if (holders.length > 1) throw await severalOrganizations(holders, Boolean(args.ordering));
+
+  return holders[0];
+}
+
 async function aggregateSearch(
   listFn: ListFn,
   args: SearchArgs,
   orgResourcePath?: string,
 ): Promise<any> {
   const { organization_id, application_id, application_ids, limit: rawLimit, ...rawFilters } = args;
-  const filters = applyRelativeWindow(rawFilters); // last_n_days → date_from/date_to
+  const written = applyRelativeWindow(rawFilters); // last_n_days → date_from/date_to
   const limit = searchLimit(rawLimit);
 
   const named = namedApplications(application_id, application_ids);
@@ -95,23 +179,30 @@ async function aggregateSearch(
   // Fully-scoped → a single per-app call, no fan-out.
   if (organization_id && application_id) {
     const page = await runForScope(organization_id, application_id, () =>
-      listFn({ ...filters, limit }),
+      listFn({ ...written, limit }),
     );
     return { results: rowsOf(page).slice(0, limit), aggregated: false, scanned_apps: 1, skipped_apps: 0 };
   }
 
-  const map = await getOrgAppMap();
   // A call that names an APPLICATION acts in that application only: cut the map to the organization
   // that lists it (when no organization is named) and to that application BEFORE asking the live
   // membership. One question, not one per organization; another organization's auth failure cannot
   // fail the call; and liveReadableScopes judges, and can report in left_out_applications, only a
   // scope the call actually reads (an internal issue review).
-  const scopedMap = map
-    .filter((o) => {
-      if (organization_id && o.orgId !== organization_id) return false;
-      return !named || o.apps.some((a) => named.has(a.appId.toLowerCase()));
-    })
-    .map((o) => (named ? { ...o, apps: o.apps.filter((a) => named.has(a.appId.toLowerCase())) } : o));
+  const meantIn = (map: OrgRef[]): OrgRef[] =>
+    map
+      .filter((o) => {
+        if (organization_id && o.orgId !== organization_id) return false;
+        return !named || o.apps.some((a) => named.has(a.appId.toLowerCase()));
+      })
+      .map((o) => (named ? { ...o, apps: o.apps.filter((a) => named.has(a.appId.toLowerCase())) } : o));
+  // The dispatcher decided where a filter goes (organizationForFilter): both kinds of a session search
+  // read that same answer. Without a decision, several organizations are sent the row limit and nothing else.
+  const decided = requestContext.getStore()?.filterOrganization;
+  const scopedMap = decided ? [decided] : meantIn(await getOrgAppMap());
+  const filtered = Object.entries(written).some(isWritten);
+  if (scopedMap.length > 1 && filtered) throw await severalOrganizations(scopedMap, Boolean(written.ordering));
+  const filters = scopedMap.length > 1 ? {} : written;
   // Every organization AND application this fan-out is about to read, minus the ones the caller's
   // live membership no longer allows: the map is cached for 60 s, so a removal from an
   // organization, or an application taken off the membership, would otherwise keep returning its
@@ -121,6 +212,12 @@ async function aggregateSearch(
   // The map is already cut to the application the call named, so no other application's rows can be
   // returned in place of the one asked for (an internal issue review).
   const orgs = readable;
+  // A filter with nowhere to go, or without an application it names, is not an empty result.
+  if (filtered) {
+    const leftOut = leftOutFields(leftOutOrganizations, leftOutApplications).left_out_note;
+    if (leftOut && (named || !orgs.some((o) => o.apps.length > 0))) throw notSent(String(leftOut));
+    if (!orgs.some((o) => o.apps.length > 0 || o.appsError)) throw notSent("the organization has no application you can open.");
+  }
   // An order holds within one application: the merge of several sorts by date.
   if (filters.ordering) {
     const scopes = orgs.flatMap((o) => o.apps.map((a) => ({ orgId: o.orgId, appId: a.appId })));
@@ -204,7 +301,8 @@ async function aggregateSearch(
           ...r,
         }));
       } catch (error) {
-        if (!isScopeGap(error)) throw error; // a revoked token or a bad filter is fatal
+        // A revoked token or a bad filter is fatal, and so is a failure with no application known to fall back to.
+        if (!isScopeGap(error) || (filtered && o.appsError)) throw error;
         fellBack++;
         return fanOutOrg(o);
       }
@@ -225,6 +323,9 @@ async function aggregateSearch(
   // No org endpoint (vendor directories) → per-app fan-out across every (org, app) pair.
   let skipped = 0;
   const pairs = orgs.flatMap((o) => o.apps.map((a) => ({ o, a })));
+  if (filtered && pairs.length === 0) {
+    throw notSent("the applications of the organization could not be read. Retry in a moment, or name both organization_id and application_id.");
+  }
   const batches = await mapWithConcurrency(pairs, FANOUT_CONCURRENCY, async ({ o, a }) => {
     leafAttempts++;
     try {
@@ -573,7 +674,7 @@ export const SEARCH_TOOLS: readonly RegisteredTool[] = [
   {
     def: {
       name: "didit_session_search",
-      description: `Search verification sessions ACROSS ALL your apps and organizations in a single call — the efficient way to answer "the last 5 in-review sessions across my apps". Aggregates server-side and returns newest matches first, each tagged with its organization/application. Omit organization_id/application_id to span everything; pass them to narrow scope.`,
+      description: `Search verification sessions ACROSS ALL your apps and organizations in a single call — the efficient way to answer "my last 5 sessions". Returns newest matches first, each tagged with its organization/application. With several organizations, a filter needs organization_id or application_id.`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -597,13 +698,14 @@ export const SEARCH_TOOLS: readonly RegisteredTool[] = [
     // GET /organization/{org}/sessions/ → application.py:582; /business-sessions/ takes list:businesses, checked by the API
     permission: ["list:sessions", "read:sessions", "list:businesses", "read:businesses"],
     routingIds: true,
+    oneOrganizationPerFilter: true,
     run: (args) => searchSessions(args),
   },
   {
     def: {
       name: "didit_transaction_search",
       description:
-        "Search transaction-monitoring (AML) transactions ACROSS ALL your apps and organizations in one call. Omit organization_id/application_id to span everything; pass them to narrow. Returns newest first, each tagged with its org/app.",
+        "Search transaction-monitoring (AML) transactions ACROSS ALL your apps and organizations in one call. With several organizations, a filter needs organization_id or application_id. Returns newest first, each tagged with its org/app.",
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -622,13 +724,14 @@ export const SEARCH_TOOLS: readonly RegisteredTool[] = [
     access: "read",
     permission: ["list:transactions", "read:transactions"], // GET /organization/{org}/transactions/ → transactions.py:278
     routingIds: true,
+    oneOrganizationPerFilter: true,
     run: (args) => searchTransactions(args),
   },
   {
     def: {
       name: "didit_case_search",
       description:
-        "Search case-management cases ACROSS ALL your apps and organizations in one call. Omit organization_id/application_id to span everything; pass them to narrow. Returns newest first, each tagged with its org/app.",
+        "Search case-management cases ACROSS ALL your apps and organizations in one call. With several organizations, a filter needs organization_id or application_id. Returns newest first, each tagged with its org/app.",
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -648,13 +751,14 @@ export const SEARCH_TOOLS: readonly RegisteredTool[] = [
     access: "read",
     permission: ["list:cases", "read:cases"], // GET /organization/{org}/cases/ → case_management.py:520
     routingIds: true,
+    oneOrganizationPerFilter: true,
     run: (args) => searchCases(args),
   },
   {
     def: {
       name: "didit_vendor_user_search",
       description:
-        "Find vendor users (your end customers) ACROSS ALL your apps and organizations in one call — e.g. locate a customer by vendor_data/email/name without knowing which app they're in. Omit organization_id/application_id to span everything; pass them to narrow. Each hit is tagged with its org/app.",
+        "Find vendor users (your end customers) across an organization's apps in one call — e.g. locate a customer by vendor_data/email/name without knowing which app they're in. With several organizations, a filter needs organization_id or application_id. Each hit is tagged with its org/app.",
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -673,13 +777,14 @@ export const SEARCH_TOOLS: readonly RegisteredTool[] = [
     access: "read",
     permission: ["list:users", "read:users"], // per-app fan-out over the list endpoint
     routingIds: true,
+    oneOrganizationPerFilter: true,
     run: (args) => searchVendorUsers(args),
   },
   {
     def: {
       name: "didit_vendor_business_search",
       description:
-        "Find vendor businesses (KYB companies) ACROSS ALL your apps and organizations in one call. Omit organization_id/application_id to span everything; pass them to narrow. Each hit is tagged with its org/app.",
+        "Find vendor businesses (KYB companies) ACROSS ALL your apps and organizations in one call. With several organizations, a filter needs organization_id or application_id. Each hit is tagged with its org/app.",
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -698,6 +803,7 @@ export const SEARCH_TOOLS: readonly RegisteredTool[] = [
     access: "read",
     permission: ["list:businesses", "read:businesses"], // per-app fan-out over the list endpoint
     routingIds: true,
+    oneOrganizationPerFilter: true,
     run: (args) => searchVendorBusinesses(args),
   },
 ];

@@ -97,6 +97,7 @@ export const VENDOR_BUSINESS_TOOLS: readonly RegisteredTool[] = [
     permission: ["list:businesses", "read:businesses"], // GET …/vendor-businesses/ → vendor_business.py:150
     run: (args) => listBusinesses(args),
     spanAllApplications: (args) => searchVendorBusinesses(args),
+    oneOrganizationPerFilter: true,
   },
   {
     def: {

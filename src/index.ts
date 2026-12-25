@@ -83,7 +83,7 @@ import { REPORT_TOOLS } from "./tools/reports";
 import { AUDIT_AND_ALERT_TOOLS } from "./tools/observability";
 import { ORG_MEMBER_TOOLS } from "./tools/members";
 import * as context from "./tools/context";
-import { SEARCH_TOOLS } from "./tools/search";
+import { hasFilter, organizationForFilter, SEARCH_TOOLS } from "./tools/search";
 import * as analytics from "./tools/analytics";
 import * as compliance from "./tools/compliance";
 import { DeviceLoginError } from "./device-login";
@@ -102,7 +102,7 @@ import { loginCliCommand, runLoginCli } from "./login-cli";
 import { requestContext, stripRoutingIds, SERVER_VERSION, permissionMode, type RequestCredentials } from "./config";
 import { dropBlankOptionals, type InputSchema } from "./blank-args";
 import { applyCatalogProfile, applyCatalogResult, catalogProfileRefusal, consoleCallsTool, stdioCatalogProfile, CONSOLE_OPEN_TOOL, consoleOpenResult, listWidgetResources, profileServesWidgets, readWidgetResource, widgetToolMeta, widgetTools, type CatalogProfile, type CatalogTool } from "./chatgpt-app";
-import { APPLICATION_IDS_PROP, getOrgAppMap, ORG_APP_PROPS } from "./orgapp";
+import { APPLICATION_IDS_PROP, getOrgAppMap, ORG_APP_PROPS, scopeChoicesOf } from "./orgapp";
 import { privateToolError } from "./security";
 import { validateToolEnvelope } from "./tool-contract";
 import { MAX_PAGE_SIZE, PAGE_PROPS, pageParams } from "./paging";
@@ -205,6 +205,29 @@ const HOSTED_APP_EXCLUDED_TOOLS = new Set([
   "didit_org_top_up",
 ]);
 
+/**
+ * The one organization a search or list with a filter goes to, decided before any default is resolved
+ * from the remembered applications (tools/search.ts, organizationForFilter). A call that states both
+ * ids has said where it goes. A local server's own default organization and application count as said
+ * for the lists, as for every other tool; the default of a hosted sign-in does not.
+ */
+async function decideFilterOrganization(
+  name: string,
+  args: Record<string, unknown> | undefined,
+  hosted: boolean,
+  routing: { organization_id?: string; application_id?: string },
+): Promise<void> {
+  const tool = REGISTERED_TOOLS.get(name);
+  const store = requestContext.getStore();
+  if (!tool?.oneOrganizationPerFilter || !store?.accessToken || !hasFilter(args)) return;
+  const stated = tool.spanAllApplications && !hosted ? { organization_id: store.organizationId, application_id: store.applicationId } : routing;
+  if (stated.organization_id && stated.application_id) return;
+  const organization = await organizationForFilter({ ...args, ...stated });
+  store.filterOrganization = organization;
+  // With an application named, the call reads that application; without one, no default may leave the organization.
+  if (store.organizationId || !stated.application_id) store.organizationId = organization.orgId;
+}
+
 // When a tool needs an org/app and the caller passed none (and the token carries none),
 // auto-resolve the single org / single app so single-tenant users never have to pass or
 // discover ids. Mutates the live request-context store (same object the resolvers read).
@@ -240,15 +263,7 @@ async function ensureScopeDefaults(name: string): Promise<void> {
       } else if (candidates.length > 0) {
         // Several applications (or one, with an organization that could not be listed): the call
         // is not guessed for. The resolver's error names these, so the retry needs no lookup.
-        store.scopeChoices = scoped.flatMap((o) =>
-          o.apps.map((a) => ({
-            organizationId: o.orgId,
-            organizationName: o.orgName,
-            applicationId: a.appId,
-            applicationName: a.appName,
-            ...(a.mode ? { mode: a.mode } : {}),
-          })),
-        );
+        store.scopeChoices = scopeChoicesOf(scoped);
         store.scopeChoicesPartial = blind;
       }
     }
@@ -1708,8 +1723,15 @@ export function createServer(
     return { content: [{ type: "text", text: JSON.stringify(found) }], structuredContent: found };
   }
 
+  // A filter that has no one organization to go to is refused below, after the checks on the caller's access.
+  let filterRefusal: unknown;
+  try {
+    await decideFilterOrganization(name, args, hosted, { organization_id: argOrg, application_id: argApp });
+  } catch (error) {
+    filterRefusal = error;
+  }
   // Single-org/single-app callers: fill the default scope so they needn't pass/discover ids.
-  await ensureScopeDefaults(name);
+  if (!filterRefusal) await ensureScopeDefaults(name);
 
   // the caller's CURRENT access to the organization this call acts in, asked of
   // service-didit-auth on this call instead of being taken from the token that was verified (and
@@ -1901,6 +1923,7 @@ export function createServer(
     // live answer above has just decided the call, it is the current one and this cached verdict
     // (up to MCP_INTROSPECTION_CACHE_TTL_MS old) must not refuse a role the person has now.
     if (permission === "deny" && !liveChecked) throw missingPermissionError(wakeshift?.permissionAs(name) ?? name, authInfo?.scopes);
+    if (filterRefusal) throw filterRefusal;
 
     // include_details / include_media / compact shape the result below; the handler never sees them.
     const shaping = splitResponseFlags(name, args);

@@ -1,4 +1,4 @@
-import { DIDIT_AUTH_BASE_URL, apiRequest, requestContext } from "./config";
+import { DIDIT_AUTH_BASE_URL, apiRequest, requestContext, type ScopeChoice } from "./config";
 import { everyPage } from "./paging";
 import { DiditError, pathSegment } from "./security";
 import { listOrganizations, listApplications } from "./tools/auth";
@@ -211,6 +211,18 @@ export async function getOrgAppMap(forceRefresh = false): Promise<OrgRef[]> {
   orgAppCache.set(token, { map, expires: now + TTL_MS });
   return map;
 }
+
+/** Every application of these organizations, as the choices an error lists (config.ts scopeChoiceLines). */
+export const scopeChoicesOf = (orgs: readonly OrgRef[]): ScopeChoice[] =>
+  orgs.flatMap((o) =>
+    o.apps.map((a) => ({
+      organizationId: o.orgId,
+      organizationName: o.orgName,
+      applicationId: a.appId,
+      applicationName: a.appName,
+      ...(a.mode ? { mode: a.mode } : {}),
+    })),
+  );
 
 /** Run `fn` with the request context scoped to a specific (org, app) so the existing
  *  per-app tools resolve orgAppPath() and the X-Didit-Organization-Id header correctly. */

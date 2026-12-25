@@ -50,6 +50,11 @@ export interface RegisteredTool {
    * caller sent (it removes them from every other tool's arguments).
    */
   routingIds?: true;
+  /**
+   * A call with a filter goes to one organization, which the dispatcher decides before it resolves any
+   * default and before anything is sent (search.ts, organizationForFilter).
+   */
+  oneOrganizationPerFilter?: true;
   /** Acts on no organization or application: the dispatcher resolves no default scope for it (index.ts). */
   scopeAgnostic?: true;
 }
