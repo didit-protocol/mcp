@@ -99,14 +99,15 @@ import {
   personOnlyRefusal,
 } from "./api-key-connection";
 import { loginCliCommand, runLoginCli } from "./login-cli";
-import { requestContext, stripRoutingIds, SERVER_VERSION, permissionMode } from "./config";
+import { requestContext, stripRoutingIds, SERVER_VERSION, permissionMode, type RequestCredentials } from "./config";
 import { dropBlankOptionals, type InputSchema } from "./blank-args";
-import { applyCatalogProfile, applyCatalogResult, catalogProfileRefusal, stdioCatalogProfile, CONSOLE_OPEN_TOOL, consoleOpenResult, listWidgetResources, profileServesWidgets, readWidgetResource, widgetToolMeta, widgetTools, type CatalogProfile, type CatalogTool } from "./chatgpt-app";
+import { applyCatalogProfile, applyCatalogResult, catalogProfileRefusal, consoleCallsTool, stdioCatalogProfile, CONSOLE_OPEN_TOOL, consoleOpenResult, listWidgetResources, profileServesWidgets, readWidgetResource, widgetToolMeta, widgetTools, type CatalogProfile, type CatalogTool } from "./chatgpt-app";
 import { APPLICATION_IDS_PROP, getOrgAppMap, ORG_APP_PROPS } from "./orgapp";
 import { privateToolError } from "./security";
 import { validateToolEnvelope } from "./tool-contract";
 import { MAX_PAGE_SIZE, PAGE_PROPS, pageParams } from "./paging";
 import { toSafeErrorShape, DiditError } from "./security";
+import { heldTools } from "./held-features";
 // Type only: wakeshift.ts (and @wakeshift/sdk) load only when http.ts turns Wakeshift on.
 import type { WakeshiftHooks } from "./wakeshift";
 import { auditToolCall } from "./audit-log";
@@ -1280,6 +1281,22 @@ export function createServer(
     // discoverable, and a call is refused below.
     return selection.readOnly ? visible.filter((t) => annotate(t.name).readOnlyHint) : visible;
   };
+  /**
+   * The tools of `usable` whose feature is not open yet for the caller (held-features.ts). Only for a
+   * signed-in remote caller: a local server keeps its whole list, and a privileged one works in
+   * organizations it is not a member of. `by` names who asks, as on every request to the backend.
+   */
+  const heldFor = async (
+    usable: readonly CatalogTool[],
+    authInfo: AuthInfo | undefined,
+    by: Pick<RequestCredentials, "actorVia" | "toolName">,
+  ): Promise<ReadonlySet<string>> => {
+    if (!authInfo?.token || isPrivilegedCaller(authInfo, { hosted })) return new Set();
+    const key = apiKeyScopeOf(authInfo);
+    const credentials = key ? { apiKey: authInfo.token, apiKeyScope: key } : { accessToken: authInfo.token };
+
+    return requestContext.run({ ...credentials, ...by, hosted }, () => heldTools(usable));
+  };
   /** Whether this connection lists the tool. The payments endpoint always lists its money tool. */
   const isListed = (name: string): boolean => selectionLists(selection, name) || (moneyTools && name === MONEY_TOOL);
   /** The usable catalog as the discovery tools read it (tools/discovery.ts). */
@@ -1405,9 +1422,11 @@ export function createServer(
 
   server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) => {
   const usable = usableBy(extra?.authInfo);
+  const held = await heldFor(usable, extra?.authInfo, { actorVia: actorViaFromHeaders(extra?.requestInfo?.headers) });
   // Endpoint catalog profile (chatgpt-app.ts): the ChatGPT endpoint offers only the
   // allow-listed tools, with restricted input properties removed from their schemas.
-  const allowed = applyCatalogProfile(usable, profile, readOnlyTool);
+  const allowed = applyCatalogProfile(usable, profile, readOnlyTool)
+    .filter(({ name }) => !held.has(name) || consoleCallsTool(profile, name));
   // The connection's selection (toolsets.ts): list what it asked to load, trimmed of what a
   // model does not need repeated, and keep the rest one step away through the discovery tools.
   // They appear only when something the caller may use is left out of the list.
@@ -1438,7 +1457,7 @@ export function createServer(
         category: toolGroupOf(t.name),
         // MCP Apps linkage for the ChatGPT console (chatgpt-app.ts); `{}` on every other
         // profile, so their descriptors are unchanged.
-        ...widgetToolMeta(profile, t.name),
+        ...widgetToolMeta(profile, t.name, held.has(t.name)),
       },
     })).concat(
       // The console's entry tool (ChatGPT sidebar entrypoint), on /mcp/chatgpt only.
@@ -1681,7 +1700,9 @@ export function createServer(
   // The discovery tools (tools/discovery.ts) answer from the caller's own catalog: no Didit call.
   // Same catalog as tools/list: what the caller may use, cut to this endpoint's profile.
   if (lean && (name === TOOL_SEARCH || name === TOOL_DESCRIBE)) {
-    const catalog = discoverable(applyCatalogProfile(usableBy(authInfo), profile, readOnlyTool), authInfo);
+    const usable = usableBy(authInfo);
+    const held = await heldFor(usable, authInfo, { actorVia: requestContext.getStore()?.actorVia, toolName: name });
+    const catalog = discoverable(applyCatalogProfile(usable.filter((tool) => !held.has(tool.name)), profile, readOnlyTool), authInfo);
     const found = name === TOOL_SEARCH ? searchTools(catalog, callArgs) : describeTools(catalog, callArgs);
 
     return { content: [{ type: "text", text: JSON.stringify(found) }], structuredContent: found };

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { authFetch, keepAliveFetch } from "./auth-fetch";
+import { caseCall } from "./case-release";
 import { DiditError, isRoleRefusal, parseErrorBody, statusToCode, statusToHint, resolveFileSource, pathSegment, setHostedCallProbe } from "./security";
 import type { FileSource, DiditErrorShape } from "./security";
 import type { ApiKeyScope } from "./api-key-connection";
@@ -429,6 +430,7 @@ export async function apiRequest(path: string, opts: ApiRequestOptions = {}): Pr
     init.body = JSON.stringify(json);
   }
 
+  const caseAnswered = baseUrl === DIDIT_API_BASE_URL ? caseCall(path) : undefined;
   // service-didit-auth may require mTLS in a region (auth-fetch.ts); the verification API reuses the shared keep-alive pool.
   const res = await (baseUrl === DIDIT_AUTH_BASE_URL ? authFetch : keepAliveFetch)(url.toString(), init);
 
@@ -444,7 +446,10 @@ export async function apiRequest(path: string, opts: ApiRequestOptions = {}): Pr
     return bytes;
   }
 
-  if (res.status === 204) return { success: true };
+  if (res.status === 204) {
+    caseAnswered?.(res.status, undefined);
+    return { success: true };
+  }
 
   const text = await res.text();
   let body: any = {};
@@ -455,6 +460,7 @@ export async function apiRequest(path: string, opts: ApiRequestOptions = {}): Pr
       body = { raw: text };
     }
   }
+  caseAnswered?.(res.status, body);
 
   if (!res.ok) {
     // Staff security limits (429 staff_budget_exceeded, 403 staff_frozen): final answers, never retried.

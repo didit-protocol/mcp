@@ -53,8 +53,12 @@ export function readWidgetResource(uri: string): { contents: Record<string, unkn
   throw new Error(`Unknown resource: ${uri}`);
 }
 
-export function widgetToolMeta(_profile: CatalogProfile, _name: string): Record<string, unknown> {
+export function widgetToolMeta(_profile: CatalogProfile, _name: string, _held?: boolean): Record<string, unknown> {
   return {};
+}
+
+export function consoleCallsTool(_profile: CatalogProfile, _name: string): boolean {
+  return false;
 }
 
 export function widgetTools(_profile: CatalogProfile): Record<string, unknown>[] {

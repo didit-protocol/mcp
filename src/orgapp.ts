@@ -154,6 +154,11 @@ async function accessIn(orgId: string, identifier: string | undefined): Promise<
   return { kind: privileged ? "privileged" : "limited", member };
 }
 
+/** The ids of the caller's organizations: one read that asks nothing about their members or applications, and is not cached. */
+export async function organizationIds(): Promise<string[]> {
+  return extractResults(await listOrganizations()).map(idOf).filter((id): id is string => Boolean(id));
+}
+
 async function buildOrgAppMap(): Promise<OrgRef[]> {
   const orgs = extractResults(await listOrganizations());
   const identifier = orgs.length ? await memberIdentifier().catch(() => undefined) : undefined;
