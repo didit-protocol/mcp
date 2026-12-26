@@ -1,0 +1,31 @@
+{
+  "name": "didit-mcp",
+  "displayName": "Didit",
+  "version": "5.1.107",
+  "description": "Connect to your Didit workspace to manage verification sessions, workflows, cases, reports, and webhooks.",
+  "author": {
+    "name": "Didit",
+    "email": "hello@didit.me"
+  },
+  "homepage": "https://docs.didit.me/integration/mcp/overview",
+  "repository": "https://github.com/didit-protocol/mcp",
+  "license": "MIT",
+  "logo": "assets/didit-mcp-icon-400.png",
+  "keywords": [
+    "mcp",
+    "identity-verification",
+    "kyc",
+    "kyb",
+    "aml",
+    "fraud",
+    "oauth",
+    "aml-screening",
+    "age-verification",
+    "phone-verification",
+    "email-verification",
+    "transaction-monitoring",
+    "authentication"
+  ],
+  "mcpServers": ".mcp.json",
+  "rules": "rules/"
+}
