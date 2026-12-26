@@ -26,6 +26,12 @@ import type { RequestHandler, Response } from "express";
 /** Below this an answer is not worth compressing (a health check, a refusal). */
 const THRESHOLD_BYTES = 1024;
 
+/**
+ * Zlib level 3 cuts tools/list gzip CPU roughly in half compared to the default level 6
+ * while keeping the full catalog around a fifth of its uncompressed size.
+ */
+const COMPRESSION_LEVEL = 3;
+
 const NO_TRANSFORM = "no-transform";
 
 /** Responses whose `no-transform` is out of the Cache-Control header while the compressor decides. */
@@ -88,5 +94,5 @@ const flushEventStreams: RequestHandler = (_req, res, next) => {
  * PNG or a font, which are compressed already.
  */
 export function compressResponses(): RequestHandler[] {
-  return [restoreNoTransform, compression({ threshold: THRESHOLD_BYTES }), hideNoTransform, flushEventStreams];
+  return [restoreNoTransform, compression({ threshold: THRESHOLD_BYTES, level: COMPRESSION_LEVEL }), hideNoTransform, flushEventStreams];
 }

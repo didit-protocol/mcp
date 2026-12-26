@@ -319,6 +319,21 @@ test("SIGNATURE advertises co-signer settings with their constraints", async () 
   }
 });
 
+test("the schema tool explains mandatory selfie review and qualified signature checks", async () => {
+  await withServer(undefined, async (client) => {
+    const fields = async (feature) => {
+      const reply = await client.callTool({ name: "didit_workflow_get_feature_config_schema", arguments: { feature } });
+      return JSON.parse(reply.content[0].text).features[feature].fields;
+    };
+    const selfie = (await fields("OCR")).document_selfie_portrait_match_not_computed_action.description;
+    assert.match(selfie, /biometric consent was missing.*did not complete after the person agreed.*always goes to review/, REFRESH);
+
+    const level = (await fields("SIGNATURE")).signature_level.description;
+    assert.match(level, /qes.*liveness check and directly after it a face match.*on every path/, REFRESH);
+    assert.match(level, /qes.*verified_person.*live camera and video.*upload is refused/, REFRESH);
+  });
+});
+
 test("OCR distinguishes omitted capture methods from an empty list", async () => {
   // service-didit-verification#3984: an OCR step with an empty capture-method list used
   // to fall back to the account default, which allows UPLOAD, so a "camera scan only" workflow still

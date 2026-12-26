@@ -3,6 +3,7 @@ import { getOrgAppMap, mapWithConcurrency, namedApplications, runForScope } from
 import { leftOutFields, liveReadableScopes, type LeftOutApplication, type LeftOutOrganization } from "../live-access";
 import { applyRelativeWindow } from "../dates";
 import { DiditError } from "../security";
+import { allDeniedError, isDenied, isScopeGap } from "./search";
 
 // Cross-org/app aggregate analytics. The per-app /analytics/ endpoint already returns a
 // time-windowed funnel + status breakdown; there is no org-level endpoint, so this fans
@@ -175,14 +176,30 @@ export async function analytics(args: Record<string, any>): Promise<any> {
     // The map is already cut to the named application, not every application of the organization.
     const pairs = live.readable.flatMap((o) => o.apps.map((ap) => ({ o, ap })));
     scanned = pairs.length;
+    let denied = 0;
+    let failed = 0;
+    let firstDenial: DiditError | undefined;
+    let firstFailure: DiditError | undefined;
     await mapWithConcurrency(pairs, FANOUT_CONCURRENCY, async ({ o, ap }) => {
       try {
         const a = await runForScope(o.orgId, ap.appId, read);
         merge(a, o.orgId, o.orgName, ap.appId, ap.appName);
-      } catch {
+      } catch (error) {
+        if (!isScopeGap(error)) throw error;
         skipped++; // app the caller can't read analytics for — skip
+        if (isDenied(error)) {
+          denied++;
+          firstDenial ??= error as DiditError;
+        } else if (((error as DiditError).shape.status ?? 0) >= 500) {
+          failed++;
+          firstFailure ??= error as DiditError;
+        }
       }
     });
+    if (scanned > 0 && denied + failed === scanned) {
+      if (denied === scanned && firstDenial) throw allDeniedError(scanned, firstDenial);
+      if (firstFailure) throw firstFailure;
+    }
   }
 
   if (today_by_hour) {

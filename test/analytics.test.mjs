@@ -62,3 +62,61 @@ test("today by hour adds the hours of several applications up, each one listed",
   assert.deepEqual(result.per_app.map(({ application_id, total }) => [application_id, total]).sort(), [[APP, 4], [APP_2, 2]].sort());
   assert.equal(result.scanned_apps, 2);
 });
+
+function fanoutBackend(t, { apps = [{ uuid: APP, name: "Live" }, { uuid: APP_2, name: "Second" }], onAnalytics }) {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const membership = ownerMembershipResponse(url);
+    if (membership) return membership;
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith("/organizations/me/")) return Response.json([{ uuid: ORG, name: "Acme" }]);
+    if (parsed.pathname.endsWith("/applications/")) return Response.json(apps);
+    const app = parsed.pathname.split("/application/")[1]?.split("/")[0];
+    calls.push(app);
+    return onAnalytics(app);
+  });
+  return calls;
+}
+
+const fanout = (args = {}) => requestContext.run({ accessToken: `token-${Math.random()}` }, () => analytics(args));
+
+for (const [status, code] of [
+  [400, "bad_request"],
+  [401, "unauthorized"],
+  [429, "rate_limited"],
+  [500, "server_error"],
+  [403, "forbidden"],
+]) {
+  test(`two-app analytics surfaces all-failed ${status} instead of returning 0 sessions`, async (t) => {
+    fanoutBackend(t, { onAnalytics: () => Response.json({ detail: "Error" }, { status }) });
+    await assert.rejects(
+      () => fanout(),
+      (err) => err?.shape?.code === code && err?.shape?.status === status,
+    );
+  });
+}
+
+test("two-app analytics keeps partial results when one app succeeds and the other returns 403", async (t) => {
+  fanoutBackend(t, {
+    onAnalytics: (app) =>
+      app === APP
+        ? Response.json({ request_breakdown: { total_approved: 3 }, workflow_funnel_stats: { wf1: { total: 5, steps: {} } } })
+        : Response.json({ detail: "Forbidden" }, { status: 403 }),
+  });
+  const result = await fanout();
+  assert.equal(result.scanned_apps, 2);
+  assert.equal(result.skipped_apps, 1);
+  assert.equal(result.sessions_started, 5);
+  assert.equal(result.request_breakdown.total_approved, 3);
+  assert.deepEqual(result.per_app.map(({ application_id }) => application_id), [APP]);
+});
+
+test("analytics returns zeroed metrics without failing when zero applications are reachable", async (t) => {
+  const calls = fanoutBackend(t, { apps: [], onAnalytics: () => Response.json({ detail: "Error" }, { status: 500 }) });
+  const result = await fanout();
+  assert.deepEqual(calls, []);
+  assert.equal(result.scanned_apps, 0);
+  assert.equal(result.skipped_apps, 0);
+  assert.equal(result.sessions_started, 0);
+  assert.deepEqual(result.per_app, []);
+});

@@ -230,7 +230,7 @@ test("the server names its release on /healthz once its task metadata answers, h
   metadata.listen(0);
   await new Promise((resolve) => metadata.once("listening", resolve));
   const port = await freePort();
-  const child = spawn(process.execPath, ["dist/http.js"], {
+  const child = spawn(process.execPath, ["--require", "./test/helpers/fast-clock.cjs", "dist/http.js"], {
     cwd: new URL("..", import.meta.url).pathname,
     stdio: ["ignore", "ignore", "pipe"],
     env: {

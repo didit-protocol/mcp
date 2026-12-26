@@ -32,12 +32,44 @@ function argValue(name) {
   return i === -1 ? undefined : process.argv[i + 1];
 }
 
+/** Pauses in ms before the second and the third try. */
+const RETRY_PAUSES = [1000, 3000];
+
+/** The code of a failed fetch: its cause's, or that of a connection error nested in the cause. */
+function errorCode(error) {
+  const cause = error?.cause;
+  return [cause, ...(cause?.errors ?? [])].find((e) => e?.code)?.code ?? error?.name ?? "unknown error";
+}
+
+/**
+ * The body of `url`. A 5xx answer or a network error, also while the body is read, is tried
+ * again; any other answer fails at once. `what` names the request in the error message. A network
+ * error is reported by its code only: the text of a fetch error can quote the Authorization header.
+ */
+async function fetchBytes(url, what, headers) {
+  for (let tries = 1; ; tries++) {
+    let failure;
+    let retryable = true;
+    try {
+      const res = await fetch(url, { headers });
+      if (res.ok) return Buffer.from(await res.arrayBuffer());
+      failure = `HTTP ${res.status}`;
+      retryable = res.status >= 500 && res.status <= 599;
+      res.body?.cancel().catch(() => {}); // frees the connection; nothing reads this body
+    } catch (error) {
+      failure = `request failed (${errorCode(error)})`;
+    }
+    if (!retryable) throw new Error(`${what}: ${failure}`);
+    if (tries > RETRY_PAUSES.length) throw new Error(`${what}: ${failure} after ${tries} tries`);
+    await new Promise((resolve) => setTimeout(resolve, RETRY_PAUSES[tries - 1]));
+  }
+}
+
 async function github(path) {
   const headers = { "User-Agent": "didit-mcp-server-skills-generator", Accept: "application/vnd.github+json" };
   if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const res = await fetch(`https://api.github.com/repos/${SKILLS_REPOSITORY}/${path}`, { headers });
-  if (!res.ok) throw new Error(`GitHub ${path}: HTTP ${res.status}`);
-  return res.json();
+  const body = await fetchBytes(`https://api.github.com/repos/${SKILLS_REPOSITORY}/${path}`, `GitHub ${path}`, headers);
+  return JSON.parse(new TextDecoder().decode(body)); // unlike toString, drops a byte-order mark
 }
 
 /** Every file path at the pinned commit, and a reader for one of them. */
@@ -50,11 +82,7 @@ async function sourceAt(sourceDir) {
   const tree = await github(`git/trees/${SKILLS_COMMIT}?recursive=1`);
   if (tree.truncated) throw new Error("GitHub returned a truncated tree; use --source <clone>");
   const paths = tree.tree.filter((entry) => entry.type === "blob").map((entry) => entry.path);
-  const read = async (path) => {
-    const res = await fetch(`https://raw.githubusercontent.com/${SKILLS_REPOSITORY}/${SKILLS_COMMIT}/${path}`);
-    if (!res.ok) throw new Error(`raw ${path}: HTTP ${res.status}`);
-    return Buffer.from(await res.arrayBuffer());
-  };
+  const read = (path) => fetchBytes(`https://raw.githubusercontent.com/${SKILLS_REPOSITORY}/${SKILLS_COMMIT}/${path}`, `raw ${path}`);
   return { paths, read };
 }
 

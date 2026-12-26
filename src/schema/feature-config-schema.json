@@ -1,5 +1,5 @@
 {
-  "checksum": "sha256:7e34791df706d11e505d104dca9af3445d5fa693256bc292cb8b34ac927dd69d",
+  "checksum": "sha256:5270f1dafad97430123927544edb38d885fe22062a11e621f258953c8f81f486",
   "features": {
     "AGE_ESTIMATION": {
       "description": "Configuration for Age Estimation feature.",
@@ -4140,7 +4140,7 @@
           "type": "integer"
         },
         "document_selfie_portrait_match_not_computed_action": {
-          "description": "Verdict when is_document_selfie_portrait_match_enabled is on but the client scanning the document reported that it captured no front-camera image (front_camera_image_unavailable is true) and neither side of the document produced a selfie-to-portrait score, so the comparison never ran. Defaults to REVIEW: an absent comparison is not a passed one. Set DECLINE for an application that treats the missing mandatory check as a failed one. A missing frame alone never raises it: gallery uploads and the standalone ID verification API do not report the flag, so the risk does not apply to them.",
+          "description": "Verdict when is_document_selfie_portrait_match_enabled is on but the client scanning the document reported that it captured no front-camera image (front_camera_image_unavailable is true) and neither side of the document produced a selfie-to-portrait score, so the comparison never ran. Defaults to REVIEW: an absent comparison is not a passed one. Set DECLINE for an application that treats the missing mandatory check as a failed one. A missing frame alone never raises it: gallery uploads and the standalone ID verification API do not report the flag, so the risk does not apply to them. A comparison that never ran because the biometric consent was missing, or that did not complete after the person agreed, always goes to review, whatever this says.",
           "enum": [
             "DECLINE",
             "REVIEW"
@@ -5290,7 +5290,7 @@
         },
         "signature_level": {
           "default": "simple",
-          "description": "`simple` (default) needs no ID verification, email or phone: the signer types their name (or uses a verified one the session already has) and signs on the session link, with no code. `aes` needs an approved ID verification and a verified email or phone, and confirms with a one-time code. `qes` (an add-on) needs an approved ID verification with a passport or national ID card and a verified phone (`signature_otp_channel: sms`), documents of at most 5 MB, and is refused while the workflow's `signature_availability.qes` is false; a qualified trust service provider texts the code and issues the signer a qualified certificate. `simple` is only valid for `signature_signer: verified_person`. Simple suits low-risk agreements; regulated or high-value contracts should use `aes` or `qes`.",
+          "description": "`simple` (default) needs no ID verification, email or phone: the signer types their name (or uses a verified one the session already has) and signs on the session link, with no code. `aes` needs an approved ID verification and a verified email or phone, and confirms with a one-time code. `qes` (an add-on) needs an approved ID verification with a passport or national ID card, then a liveness check and directly after it a face match, each of the three once, and a verified phone (`signature_otp_channel: sms`), all before it on every path of a `kyc` workflow. It is only valid for `signature_signer: verified_person`, its document is always captured with the live camera and video (an upload is refused whatever `image_capture_methods_allowed` says), its documents to sign are at most 5 MB, and it is refused while the workflow's `signature_availability.qes` is false; a qualified trust service provider texts the code and issues the signer a qualified certificate. `simple` is only valid for `signature_signer: verified_person`. Simple suits low-risk agreements; regulated or high-value contracts should use `aes` or `qes`.",
           "enum": [
             "simple",
             "aes",

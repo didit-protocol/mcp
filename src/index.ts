@@ -104,7 +104,7 @@ import { dropBlankOptionals, type InputSchema } from "./blank-args";
 import { applyCatalogProfile, applyCatalogResult, catalogProfileRefusal, consoleCallsTool, stdioCatalogProfile, CONSOLE_OPEN_TOOL, consoleOpenResult, listWidgetResources, profileServesWidgets, readWidgetResource, widgetToolMeta, widgetTools, type CatalogProfile, type CatalogTool } from "./chatgpt-app";
 import { APPLICATION_IDS_PROP, getOrgAppMap, ORG_APP_PROPS, scopeChoicesOf } from "./orgapp";
 import { privateToolError } from "./security";
-import { validateToolEnvelope } from "./tool-contract";
+import { unknownProxyWrapperNotice, unknownReadArgumentNotice, validateToolEnvelope } from "./tool-contract";
 import { MAX_PAGE_SIZE, PAGE_PROPS, pageParams } from "./paging";
 import { toSafeErrorShape, DiditError } from "./security";
 import { heldTools } from "./held-features";
@@ -631,7 +631,54 @@ interface CatalogContracts {
   toolDefinitions: CatalogTool[];
   widgets: CatalogTool[];
   inputSchemaByTool: Map<string, InputSchema>;
+  profileToolByName: Map<string, CatalogTool>;
   skillsByKey: Map<string, ReturnType<typeof servedSkills>>;
+  descriptorsByKey: Map<string, readonly Record<string, unknown>[]>;
+}
+
+/** Maximum cached immutable tools/list descriptor arrays per catalog variant (LRU). */
+const MAX_DESCRIPTOR_CACHE_ENTRIES = 64;
+
+function freezeValue<T>(value: T): T {
+  if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const child of Object.values(value as Record<string, unknown>)) freezeValue(child);
+
+  return value;
+}
+
+function listedToolsCacheKey(
+  selection: CatalogSelection,
+  moneyTools: boolean,
+  apiKey: boolean,
+  usable: readonly CatalogTool[],
+  held: ReadonlySet<string>,
+): string {
+  const visible = usable.map((t) => t.name).join(",");
+  const heldNames = held.size === 0 ? "" : usable.filter((t) => held.has(t.name)).map((t) => t.name).join(",");
+
+  return `${selectionLabel(selection)}\0${moneyTools ? 1 : 0}\0${apiKey ? 1 : 0}\0${visible}\0${heldNames}`;
+}
+
+function cachedToolDescriptors(
+  descriptorsByKey: Map<string, readonly Record<string, unknown>[]>,
+  key: string,
+  build: () => Record<string, unknown>[],
+): readonly Record<string, unknown>[] {
+  const hit = descriptorsByKey.get(key);
+  if (hit) {
+    descriptorsByKey.delete(key);
+    descriptorsByKey.set(key, hit);
+    return hit;
+  }
+  const built = freezeValue(build());
+  if (descriptorsByKey.size >= MAX_DESCRIPTOR_CACHE_ENTRIES) {
+    const oldest = descriptorsByKey.keys().next().value;
+    if (oldest !== undefined) descriptorsByKey.delete(oldest);
+  }
+  descriptorsByKey.set(key, built);
+
+  return built;
 }
 
 const DEFAULT_OUTPUT_SCHEMA = {
@@ -1235,15 +1282,23 @@ export function createServer(
     const inputSchemaByTool = new Map<string, InputSchema>();
     for (const t of toolDefinitions) inputSchemaByTool.set(t.name, t.inputSchema as InputSchema);
     for (const t of widgets) inputSchemaByTool.set(t.name, t.inputSchema as InputSchema);
+    const profileToolByName = new Map<string, CatalogTool>();
+    for (const t of applyCatalogProfile(toolDefinitions, profile, readOnlyTool)) profileToolByName.set(t.name, t);
+    for (const t of widgets) profileToolByName.set(t.name, t);
+    if (lean) {
+      for (const t of discoveryToolDefs([], { readOnly: false })) profileToolByName.set(t.name, t);
+    }
     definitions = {
       toolDefinitions,
       widgets,
       inputSchemaByTool,
+      profileToolByName,
       skillsByKey: new Map(),
+      descriptorsByKey: new Map(),
     };
     cache.set(variant, definitions);
   }
-  const { toolDefinitions, widgets, inputSchemaByTool, skillsByKey } = definitions;
+  const { toolDefinitions, widgets, inputSchemaByTool, profileToolByName, skillsByKey, descriptorsByKey } = definitions;
 
   // ---------------------------------------------------------------------------
   // What a caller may use, and what a connection lists
@@ -1437,50 +1492,53 @@ export function createServer(
   }
 
   server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) => {
-  const usable = usableBy(extra?.authInfo);
-  const held = await heldFor(usable, extra?.authInfo, { actorVia: actorViaFromHeaders(extra?.requestInfo?.headers) });
-  // Endpoint catalog profile (chatgpt-app.ts): the ChatGPT endpoint offers only the
-  // allow-listed tools, with restricted input properties removed from their schemas.
-  const allowed = applyCatalogProfile(usable, profile, readOnlyTool)
-    .filter(({ name }) => !held.has(name) || consoleCallsTool(profile, name));
-  // The connection's selection (toolsets.ts): list what it asked to load, trimmed of what a
-  // model does not need repeated, and keep the rest one step away through the discovery tools.
-  // They appear only when something the caller may use is left out of the list.
-  const connection = { apiKey: Boolean(apiKeyScopeOf(extra?.authInfo)) };
-  const listed = lean
-    ? shareRuleContract(shareGraphManual(allowed.filter((t) => isListed(t.name)).map((t) => definitionFor(t, connection))))
-    : allowed;
-  // Discovery reads the same profile-filtered catalog the list is cut from, so a match is always
-  // a tool this endpoint will run.
-  const offered =
-    lean && listed.length < allowed.length
-      ? [...listed, ...discoveryToolDefs(discoverable(allowed, extra?.authInfo), { readOnly: selection.readOnly })]
-      : listed;
-  // Annotate each tool so the connector UI splits them into Read-only / Write / Destructive
-  // groups (driven by readOnlyHint + destructiveHint) instead of one flat "Other tools"
-  // bucket; also tag the logical domain group via _meta for future UI use.
-  return {
-    tools: offered.map((t) => ({
-      ...t,
-      outputSchema: (t as { outputSchema?: unknown }).outputSchema ?? DEFAULT_OUTPUT_SCHEMA,
-      annotations: {
-        ...((t as { annotations?: Record<string, unknown> }).annotations ?? {}),
-        ...annotate(t.name),
-      },
-      _meta: {
-        ...((t as { _meta?: Record<string, unknown> })._meta ?? {}),
-        "anthropic/toolGroup": toolGroupOf(t.name),
-        category: toolGroupOf(t.name),
-        // MCP Apps linkage for the ChatGPT console (chatgpt-app.ts); `{}` on every other
-        // profile, so their descriptors are unchanged.
-        ...widgetToolMeta(profile, t.name, held.has(t.name)),
-      },
-    })).concat(
-      // The console's entry tool (ChatGPT sidebar entrypoint), on /mcp/chatgpt only.
-      widgets as never[],
-    ),
-  };
-});
+    const usable = usableBy(extra?.authInfo);
+    const held = await heldFor(usable, extra?.authInfo, { actorVia: actorViaFromHeaders(extra?.requestInfo?.headers) });
+    const connection = { apiKey: Boolean(apiKeyScopeOf(extra?.authInfo)) };
+    const key = listedToolsCacheKey(selection, moneyTools, connection.apiKey, usable, held);
+    const tools = cachedToolDescriptors(descriptorsByKey, key, () => {
+      // Endpoint catalog profile (chatgpt-app.ts): the ChatGPT endpoint offers only the
+      // allow-listed tools, with restricted input properties removed from their schemas.
+      const allowed = applyCatalogProfile(usable, profile, readOnlyTool)
+        .filter(({ name }) => !held.has(name) || consoleCallsTool(profile, name));
+      // The connection's selection (toolsets.ts): list what it asked to load, trimmed of what a
+      // model does not need repeated, and keep the rest one step away through the discovery tools.
+      // They appear only when something the caller may use is left out of the list.
+      const listed = lean
+        ? shareRuleContract(shareGraphManual(allowed.filter((t) => isListed(t.name)).map((t) => definitionFor(t, connection))))
+        : allowed;
+      // Discovery reads the same profile-filtered catalog the list is cut from, so a match is always
+      // a tool this endpoint will run.
+      const offered =
+        lean && listed.length < allowed.length
+          ? [...listed, ...discoveryToolDefs(discoverable(allowed, extra?.authInfo), { readOnly: selection.readOnly })]
+          : listed;
+      // Annotate each tool so the connector UI splits them into Read-only / Write / Destructive
+      // groups (driven by readOnlyHint + destructiveHint) instead of one flat "Other tools"
+      // bucket; also tag the logical domain group via _meta for future UI use.
+      return offered.map((t) => ({
+        ...t,
+        outputSchema: (t as { outputSchema?: unknown }).outputSchema ?? DEFAULT_OUTPUT_SCHEMA,
+        annotations: {
+          ...((t as { annotations?: Record<string, unknown> }).annotations ?? {}),
+          ...annotate(t.name),
+        },
+        _meta: {
+          ...((t as { _meta?: Record<string, unknown> })._meta ?? {}),
+          "anthropic/toolGroup": toolGroupOf(t.name),
+          category: toolGroupOf(t.name),
+          // MCP Apps linkage for the ChatGPT console (chatgpt-app.ts); `{}` on every other
+          // profile, so their descriptors are unchanged.
+          ...widgetToolMeta(profile, t.name, held.has(t.name)),
+        },
+      })).concat(
+        // The console's entry tool (ChatGPT sidebar entrypoint), on /mcp/chatgpt only.
+        widgets as never[],
+      );
+    });
+
+    return { tools };
+  });
 
 // ---------------------------------------------------------------------------
 // Tool dispatch
@@ -1706,11 +1764,29 @@ export function createServer(
     if (missing) return { content: [{ type: "text", text: missing }], isError: true };
   }
 
+  // Never reject a call for an unknown argument: run it as before and add a plain-language notice.
+  // It is a text block of its own after the rows, so a client that parses the first block still can.
+  const wrapperNotice = via ? unknownProxyWrapperNotice(request.params.arguments) : undefined;
+  const readNotice =
+    annotate(name).readOnlyHint || (name === CONSOLE_OPEN_TOOL && profileServesWidgets(profile))
+      ? unknownReadArgumentNotice(
+          (() => {
+            const profileTool = profileToolByName.get(name);
+            return profileTool ? definitionFor(profileTool, { apiKey: Boolean(keyScope) }).inputSchema : undefined;
+          })(),
+          callArgs,
+        )
+      : undefined;
+  const unknownArgNotice = [wrapperNotice, readNotice].filter(Boolean).join(" ") || undefined;
+  const withNotice = <T extends { content: Array<{ type: "text"; text: string }>; isError?: boolean }>(res: T): T & { isError?: boolean } =>
+    unknownArgNotice && !res.isError
+      ? { ...res, content: [...res.content, { type: "text" as const, text: unknownArgNotice }] }
+      : res;
 
   // The console's entry tool (chatgpt-app.ts): no Didit call, it names the page to open.
   if (name === CONSOLE_OPEN_TOOL) {
     if (!profileServesWidgets(profile)) return { content: [{ type: "text", text: `Unknown tool: ${name}` }], isError: true };
-    return consoleOpenResult(callArgs);
+    return withNotice(consoleOpenResult(callArgs));
   }
 
   // The discovery tools (tools/discovery.ts) answer from the caller's own catalog: no Didit call.
@@ -1721,7 +1797,7 @@ export function createServer(
     const catalog = discoverable(applyCatalogProfile(usable.filter((tool) => !held.has(tool.name)), profile, readOnlyTool), authInfo);
     const found = name === TOOL_SEARCH ? searchTools(catalog, callArgs) : describeTools(catalog, callArgs);
 
-    return { content: [{ type: "text", text: JSON.stringify(found) }], structuredContent: found };
+    return withNotice({ content: [{ type: "text", text: JSON.stringify(found) }], structuredContent: found });
   }
 
   // A filter that has no one organization to go to is refused below, after the checks on the caller's access.
@@ -2106,10 +2182,10 @@ export function createServer(
     // reads of ~50k chars reached the assistant's model as ~147k chars each and
     // burst its 1.05M-token window (didit-ai-assistant, Sentry
     // DIDIT-AI-ASSISTANT-2K, 429 turns 11-15 Sep 2026). Same data, same order.
-    return {
+    return withNotice({
       content: [{ type: "text", text: JSON.stringify(result) }],
       structuredContent: result && typeof result === "object" && !Array.isArray(result) ? result : { value: result },
-    };
+    });
   } catch (error: any) {
     // Structured, sanitized error: code/field/hint/allowed surfaced; backend secrets,
     // PII and local paths stripped; structuredContent OMITTED so a strict client never

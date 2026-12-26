@@ -10,7 +10,7 @@ import { caseListParams, listCases } from "./cases";
 import { listUsers } from "./users";
 import { listBusinesses } from "./businesses";
 import { listEveryWorkflow, getWorkflow, isPublishedVersion, labelWorkflowVersion, WORKFLOW_IDS_NOTE } from "./settings";
-import { DiditError } from "../security";
+import { DiditError, pathSegment } from "../security";
 import { pageParams } from "../paging";
 import { COMPACT_PROP, INCLUDE_MEDIA_PROP } from "../response-shaping";
 
@@ -67,18 +67,18 @@ function inOrder(rows: any[], ordering: string | undefined): any[] {
  * backend refused. A search whose every scope failed (not merely some) surfaces the
  * failure too; see everyLeafFailed below.
  */
-function isScopeGap(error: unknown): boolean {
+export function isScopeGap(error: unknown): boolean {
   if (!(error instanceof DiditError)) return false;
   const status = error.shape.status ?? 0;
   return status === 403 || status === 404 || status === 405 || status >= 500;
 }
 
-function isDenied(error: unknown): boolean {
+export function isDenied(error: unknown): boolean {
   return error instanceof DiditError && (error.shape.status === 403 || error.shape.code === "forbidden");
 }
 
 /** Every reachable scope refused for permission: an empty success would claim nothing exists. */
-function allDeniedError(attempts: number, firstDenial: DiditError): DiditError {
+export function allDeniedError(attempts: number, firstDenial: DiditError): DiditError {
   return new DiditError({
     code: "forbidden",
     message:
@@ -466,7 +466,8 @@ const isWorkflowHit = (wf: any): boolean => Boolean(wf && (wf.uuid || wf.workflo
 const VERSION_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_LABEL_CANDIDATES = 10;
 const workflowLabel = (w: any): string => String(w?.workflow_label ?? w?.label ?? "");
-const slug = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+/** Letters of every script are kept: a label in Japanese must not read like any other one, or like a blank. */
+const slug = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
 const candidateLine = (w: any): string => `"${workflowLabel(w)}" → ${w.workflow_id ?? w.uuid}`;
 
 /** Direct per-app probe of the version endpoint (GET /verification-settings/{uuid}/) — finds
@@ -570,8 +571,9 @@ export async function searchWorkflows(args: SearchArgs & { offset?: unknown }): 
   }
   // The list endpoint doesn't surface every version uuid (drafts, superseded versions), so
   // when an id search misses the listed rows, probe the version endpoint directly per app
-  // before reporting no matches.
-  if (workflow_id && rows.length === 0) {
+  // before reporting no matches. Every organization asked can keep the id in its own logs, so only a uuid
+  // is sent: the endpoint finds nothing else, and what the model typed instead can be a person's name.
+  if (rows.length === 0 && VERSION_UUID_RE.test(String(workflow_id ?? "").trim())) {
     rows = (await probeWorkflowDirect(pairs, String(workflow_id))).map((wf) => labelWorkflowVersion(wf, liveListedVersion(listed, wf)));
   }
   const results = rows.slice(offset, offset + limit);
@@ -638,7 +640,8 @@ function labelMismatch(label: string, rows: any[], exact: any[]): DiditError {
 async function resolveWorkflowByLabel(label: string, organizationId?: string, applicationId?: string): Promise<WorkflowScope> {
   const found = await searchWorkflows({ organization_id: organizationId, application_id: applicationId, limit: MAX_LIMIT });
   const rows: any[] = found.results ?? [];
-  const exact = rows.filter((r) => slug(workflowLabel(r)) === slug(label));
+  const wanted = slug(label);
+  const exact = wanted ? rows.filter((r) => slug(workflowLabel(r)) === wanted) : [];
   // An incomplete scan cannot prove the label is unknown — keep the not-found caveat instead.
   if (!exact.length && scanGaps(found).length) throw notFoundError(label, found);
   if (exact.length !== 1) throw labelMismatch(label, rows, exact);
@@ -661,6 +664,8 @@ export async function resolveWorkflowScope(
   organizationId?: string,
   applicationId?: string,
 ): Promise<WorkflowScope> {
+  // A blank matches no workflow, so it must not pick one: the graph tools write to what this answers.
+  pathSegment(workflowId, "workflow_id");
   if (organizationId && applicationId) {
     // a) Direct version fetch — resolves a specific version uuid, including DRAFTs that the list
     //    endpoint doesn't surface (e.g. a draft just created by set_graph).

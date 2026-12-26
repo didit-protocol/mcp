@@ -218,6 +218,205 @@ test("dispatch envelope guard blocks forbidden keys, preserves null routing IDs,
   });
 });
 
+test("a misspelled read filter returns the rows unchanged and a notice after them", async (t) => {
+  const urls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    urls.push(String(url));
+    return new Response(
+      JSON.stringify({ count: 1, results: [{ session_id: "sess-1", status: "Approved" }] }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  });
+
+  const [, claudeOpts, claudeAuth] = catalogs.find(([name]) => name === "Claude");
+  await withCatalog(claudeOpts, claudeAuth, async (_tools, client) => {
+    const res = await client.callTool({
+      name: "didit_session_list",
+      arguments: { organization_id: "org-1", application_id: "app-1", stattus: "Declined" },
+    });
+    assert.equal(res.isError, undefined, res.content?.[0]?.text);
+    assert.equal(urls.length, 1);
+    assert.equal(new URL(urls[0]).searchParams.get("stattus"), "Declined");
+
+    const body = JSON.parse(res.content[0].text);
+    assert.equal(res.content.length, 2);
+    const notice = res.content[1].text;
+    assert.match(notice, /^"stattus" is not a documented argument of this tool and may have been ignored, so these rows may not be filtered by it\. Documented arguments: .*\bstatus\b/);
+    assert.deepEqual(body, res.structuredContent);
+    assert.equal(body.results[0].session_id, "sess-1");
+
+    const spaced = await client.callTool({
+      name: "didit_session_list",
+      arguments: { organization_id: "org-1", application_id: "app-1", " status ": "Declined", "status\u200b": "Declined" },
+    });
+    const hidden = await client.callTool({
+      name: "didit_session_list",
+      arguments: { organization_id: "org-1", application_id: "app-1", sk_live_abcdef123456: "x" },
+    });
+    assert.match(hidden.content[1].text, /^\(hidden name\) is not a documented argument/);
+    assert.doesNotMatch(hidden.content[1].text, /abcdef/);
+    assert.ok(spaced.content[1].text.startsWith('" status ", "status\\u200b" are not documented arguments'), spaced.content[1].text);
+  });
+});
+
+test("a correct read call returns rows with no notice", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response(
+      JSON.stringify({ count: 1, results: [{ session_id: "sess-1", status: "Declined" }] }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    ),
+  );
+
+  const [, claudeOpts, claudeAuth] = catalogs.find(([name]) => name === "Claude");
+  await withCatalog(claudeOpts, claudeAuth, async (_tools, client) => {
+    const res = await client.callTool({
+      name: "didit_session_list",
+      arguments: { organization_id: "org-1", application_id: "app-1", status: "Declined" },
+    });
+    assert.equal(res.isError, undefined, res.content?.[0]?.text);
+    assert.equal(res.content[0].text, JSON.stringify(res.structuredContent));
+    assert.equal(res.content.length, 1);
+    assert.equal(res.structuredContent.results[0].session_id, "sess-1");
+  });
+});
+
+test("application_ids reaches the aggregate search and gives no notice", async (t) => {
+  const sessionApps = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const { pathname } = new URL(String(url));
+    if (pathname.endsWith("/organizations/me/")) {
+      return new Response(JSON.stringify([{ uuid: "org-1", name: "Org 1" }]), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (pathname.endsWith("/applications/")) {
+      return new Response(
+        JSON.stringify([
+          { uuid: "app-a", name: "App A", mode: "live" },
+          { uuid: "app-b", name: "App B", mode: "live" },
+          { uuid: "app-c", name: "App C", mode: "live" },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    const appMatch = /\/application\/([^/]+)\/sessions\/$/.exec(pathname);
+    if (appMatch) {
+      sessionApps.push(appMatch[1]);
+      return new Response(
+        JSON.stringify({ count: 1, results: [{ session_id: `sess-${appMatch[1]}`, created_at: "2026-12-20T00:00:00Z" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ count: 0, results: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+
+  const [, claudeOpts, claudeAuth] = catalogs.find(([name]) => name === "Claude");
+  const freshAuth = { ...claudeAuth, token: "aggregate-app-ids-token" };
+  await withCatalog(claudeOpts, freshAuth, async (_tools, client) => {
+    const res = await client.callTool({
+      name: "didit_session_list",
+      arguments: { organization_id: "org-1", application_ids: ["app-a", "app-c"] },
+    });
+    assert.equal(res.isError, undefined, res.content?.[0]?.text);
+    assert.deepEqual(sessionApps.sort(), ["app-a", "app-c"]);
+    assert.equal(res.content[0].text, JSON.stringify(res.structuredContent));
+  });
+});
+
+test("didit_transaction_list still filters by an undocumented date_from and only says it is undocumented", async (t) => {
+  const txnQueries = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith("/organizations/me/")) {
+      return new Response(JSON.stringify([{ uuid: "org-1", name: "Org 1" }]), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (parsed.pathname.endsWith("/applications/")) {
+      return new Response(
+        JSON.stringify([
+          { uuid: "app-a", name: "App A", mode: "live" },
+          { uuid: "app-b", name: "App B", mode: "live" },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (parsed.pathname.endsWith("/transactions/")) {
+      txnQueries.push({ pathname: parsed.pathname, params: Object.fromEntries(parsed.searchParams) });
+      return new Response(
+        JSON.stringify({ count: 1, results: [{ uuid: "txn-1", created_at: "2026-11-05T00:00:00Z" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ count: 0, results: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+
+  const [, claudeOpts, claudeAuth] = catalogs.find(([name]) => name === "Claude");
+  const freshAuth = { ...claudeAuth, token: "aggregate-txn-date-from-token" };
+  await withCatalog(claudeOpts, freshAuth, async (_tools, client) => {
+    const res = await client.callTool({
+      name: "didit_transaction_list",
+      arguments: { organization_id: "org-1", date_from: "2026-11-01" },
+    });
+    assert.equal(res.isError, undefined, res.content?.[0]?.text);
+    assert.equal(txnQueries.length, 1);
+    assert.equal(txnQueries[0].params.start_date, "2026-11-01");
+    assert.ok(!("date_from" in txnQueries[0].params));
+    assert.equal(res.structuredContent.aggregated, true);
+    const notice = res.content[1].text;
+    assert.match(notice, /^"date_from" is not a documented argument of this tool and may have been ignored/);
+    assert.deepEqual(JSON.parse(res.content[0].text), res.structuredContent);
+  });
+});
+
+test("both proxy tools return rows with a notice for unknown wrapper keys or inner typos, and no notice for valid calls", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const { pathname } = new URL(String(url));
+    if (pathname.endsWith("/organizations/me/")) {
+      return new Response(JSON.stringify([{ uuid: "org-1", name: "Org 1" }]), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (pathname.endsWith("/applications/")) {
+      return new Response(JSON.stringify([{ uuid: "app-1", name: "App 1", mode: "live" }]), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(
+      JSON.stringify({ count: 1, results: [{ session_id: "sess-1", status: "Approved" }] }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  });
+
+  const [, discoveryOpts, discoveryAuth] = catalogs.find(([name]) => name === "discovery");
+  const freshAuth = { ...discoveryAuth, token: "proxy-notice-token" };
+  await withCatalog(discoveryOpts, freshAuth, async (_tools, client) => {
+    for (const proxy of ["didit_tool_call_read", "didit_tool_call_write"]) {
+      const badWrapper = await client.callTool({
+        name: proxy,
+        arguments: { name: "didit_session_list", args: { status: "Declined" } },
+      });
+      assert.equal(badWrapper.isError, undefined, `${proxy} wrapper: ${badWrapper.content?.[0]?.text}`);
+      assert.match(
+        badWrapper.content[1].text,
+        /^Ignored unknown wrapper argument "args" — those arguments were NOT used\./,
+      );
+      assert.equal(JSON.parse(badWrapper.content[0].text).results[0].session_id, "sess-1");
+
+      const badInner = await client.callTool({
+        name: proxy,
+        arguments: { name: "didit_session_list", arguments: { organization_id: "org-1", application_id: "app-1", stattus: "Declined" } },
+      });
+      assert.equal(badInner.isError, undefined, `${proxy} inner: ${badInner.content?.[0]?.text}`);
+      assert.match(
+        badInner.content[1].text,
+        /^"stattus" is not a documented argument of this tool and may have been ignored, so these rows may not be filtered by it\. Documented arguments: /,
+      );
+      assert.equal(JSON.parse(badInner.content[0].text).results[0].session_id, "sess-1");
+
+      const valid = await client.callTool({
+        name: proxy,
+        arguments: { name: "didit_session_list", arguments: { organization_id: "org-1", application_id: "app-1", status: "Declined" } },
+      });
+      assert.equal(valid.isError, undefined, `${proxy} valid: ${valid.content?.[0]?.text}`);
+      assert.equal(valid.content[0].text, JSON.stringify(valid.structuredContent));
+      assert.equal(valid.content.length, 1);
+    }
+  });
+});
+
 test("keepAliveFetch reuses persistent TCP sockets across sequential requests", async (t) => {
   let connections = 0;
   const server = createHttpServer((_req, res) => {
