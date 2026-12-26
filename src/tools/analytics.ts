@@ -176,9 +176,8 @@ export async function analytics(args: Record<string, any>): Promise<any> {
     // The map is already cut to the named application, not every application of the organization.
     const pairs = live.readable.flatMap((o) => o.apps.map((ap) => ({ o, ap })));
     scanned = pairs.length;
-    let denied = 0;
     let failed = 0;
-    let firstDenial: DiditError | undefined;
+    const denials: DiditError[] = [];
     let firstFailure: DiditError | undefined;
     await mapWithConcurrency(pairs, FANOUT_CONCURRENCY, async ({ o, ap }) => {
       try {
@@ -188,16 +187,15 @@ export async function analytics(args: Record<string, any>): Promise<any> {
         if (!isScopeGap(error)) throw error;
         skipped++; // app the caller can't read analytics for — skip
         if (isDenied(error)) {
-          denied++;
-          firstDenial ??= error as DiditError;
+          denials.push(error as DiditError);
         } else if (((error as DiditError).shape.status ?? 0) >= 500) {
           failed++;
           firstFailure ??= error as DiditError;
         }
       }
     });
-    if (scanned > 0 && denied + failed === scanned) {
-      if (denied === scanned && firstDenial) throw allDeniedError(scanned, firstDenial);
+    if (scanned > 0 && denials.length + failed === scanned) {
+      if (denials.length === scanned) throw allDeniedError(denials);
       if (firstFailure) throw firstFailure;
     }
   }

@@ -170,6 +170,8 @@ const forbid = () =>
   json({ detail: "You do not have permission to perform this action.", code: "permission_denied", missing_permissions: [] }, 403);
 // A 403 the session create answers for a reason that is not the role (balance, plan), or null.
 let sessionRefusal = null;
+// A 403 every session list answers, whatever the role, or null.
+let listRefusal = null;
 /** The checks a person runs on their own sign-in, by path, and what the next one is refused with. */
 const personChecks = [];
 let checkRefusal = null;
@@ -206,6 +208,7 @@ function reset() {
   backendCache.clear();
   backendIntrospections = 0;
   sessionRefusal = null;
+  listRefusal = null;
 }
 
 globalThis.fetch = async (url, init = {}) => {
@@ -252,6 +255,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (!backendPermissions().includes("write:webhooks")) return forbid();
     return json({ uuid: "33333333-3333-4333-8333-333333333333", label: "ops", url: "https://example.test/hook", subscribed_events: ["status.updated"] });
   }
+  if (listRefusal && /\/v3\/organization\/[^/]+\/(application\/[^/]+\/)?sessions\/$/.test(path)) return json(typeof listRefusal === "function" ? await listRefusal(path) : listRefusal, 403);
   if (path === `https://api.example.test/v3/organization/${ORG}/application/${APP}/sessions/`) {
     sessionLists.push({ at: Date.now(), org: ORG, role: organization.role });
     sessionListPaths.push(path);
@@ -704,6 +708,67 @@ test("a refusal that is not about the role passes the backend's reason on, never
       if (body.code) assert.match(attemptText, new RegExp(body.code), "and its machine code");
       assert.doesNotMatch(attemptText, /600 seconds|10 minutes|own copy of a role/, "never the role-cache wait");
       assert.doesNotMatch(attemptText, /different role/, "never a role hint for a refusal about something else");
+    } finally {
+      server.close();
+    }
+  }
+});
+
+test("a search refused in every application passes the plan refusal on, never a role to change or a retry", async () => {
+  const detail = "Session search is available on the Scale plan.";
+  for (const several of [true, false]) {
+    reset();
+    second.visible = several;
+    organization.apps = [{ uuid: APP, name: "Primary" }, { uuid: APP3, name: "Third" }];
+    organization.accessibleApplications = [APP, APP3];
+    listRefusal = { detail, code: "plan_upgrade_required" };
+    const server = await connect("search.plan.refusal");
+    try {
+      const answer = text(await callTool(server, "didit_session_search", several ? { limit: "5" } : { organization_id: ORG, limit: "5" }));
+      assert.ok(answer.includes(detail), `the API's own reason reaches the model, got: ${answer}`);
+      assert.match(answer, /plan_upgrade_required/);
+      assert.doesNotMatch(answer, /600 seconds|10 minutes|Your role cannot|retry in|then retry/i);
+    } finally {
+      server.close();
+    }
+  }
+});
+
+test("a search refused for different reasons names every one, the same whichever application answers first", async () => {
+  const plan = { detail: "Session search is available on the Scale plan.", code: "plan_upgrade_required" };
+  const role = { detail: "You do not have permission to perform this action.", code: "permission_denied" };
+  const answers = [];
+  for (const slow of [APP, APP3]) {
+    reset();
+    organization.apps = [{ uuid: APP, name: "Primary" }, { uuid: APP3, name: "Third" }];
+    organization.accessibleApplications = [APP, APP3];
+    listRefusal = async (path) => {
+      if (path.includes(slow)) await new Promise((done) => setTimeout(done, 30));
+      return path.includes(APP3) ? role : plan;
+    };
+    const server = await connect("search.mixed.refusal");
+    try {
+      answers.push(text(await callTool(server, "didit_session_search", { organization_id: ORG, limit: "5" })));
+    } finally {
+      server.close();
+    }
+  }
+  assert.equal(answers[0], answers[1]);
+  assert.ok(answers[0].includes(plan.detail) && answers[0].includes(role.detail), answers[0]);
+  assert.doesNotMatch(answers[0], /10 minutes|Your role cannot/);
+});
+
+test("a search refused in every application for the role names a delay only when the role now has the permission", async () => {
+  for (const [missing, delay] of [["read:sessions", true], ["read:something-else", false]]) {
+    reset();
+    organization.apps = [{ uuid: APP, name: "Primary" }, { uuid: APP3, name: "Third" }];
+    organization.accessibleApplications = [APP, APP3];
+    listRefusal = { detail: "You do not have permission to perform this action.", code: "permission_denied", missing_permissions: [missing] };
+    const server = await connect("search.role.refusal");
+    try {
+      const answer = text(await callTool(server, "didit_session_search", { organization_id: ORG, limit: "5" }));
+      assert.equal(/10 minutes/.test(answer), delay, answer);
+      if (!delay) assert.match(answer, /cannot read this resource in any of the 2 application/);
     } finally {
       server.close();
     }

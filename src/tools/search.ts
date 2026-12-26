@@ -77,13 +77,40 @@ export function isDenied(error: unknown): boolean {
   return error instanceof DiditError && (error.shape.status === 403 || error.shape.code === "forbidden");
 }
 
-/** Every reachable scope refused for permission: an empty success would claim nothing exists. */
-export function allDeniedError(attempts: number, firstDenial: DiditError): DiditError {
+/**
+ * Every reachable scope refused: an empty success would claim nothing exists. A refusal that is not
+ * about the role (a plan, credits) is the API's own answer and is passed on as it is: called a role
+ * problem, it sent the agent into retries that no role change can fix. That holds only when all refused
+ * for that one reason: the scopes answer in any order, so the first refusal alone would name another
+ * reason from one call to the next.
+ */
+export function allDeniedError(denials: DiditError[]): DiditError {
+  const shapes = denials.map((denial) => denial.shape);
+  const [first] = shapes;
+  const same = shapes.every((shape) => shape.role_refusal === first.role_refusal && shape.backend_code === first.backend_code);
+  if (same && first.role_refusal === false) return denials[0];
+  const reasons = [...new Set(shapes.map((shape) => shape.message))].sort();
+  if (shapes.some((shape) => shape.role_refusal === false)) {
+    return new DiditError({
+      code: "forbidden",
+      message:
+        `None of the ${denials.length} application(s) the search reached could be read, for different reasons, ` +
+        `so no result can be shown (the backend said: ${reasons.join(" / ")}).`,
+      hint: "Search one application with application_id to see its own reason. This is not an empty result.",
+      status: 403,
+      role_refusal: false,
+    });
+  }
+  const missing = [...new Set(shapes.flatMap((shape) => shape.missing_permissions ?? []))].sort();
   return new DiditError({
+    // The API's role_refusal and missing_permissions decide what index.ts may add about a role delay.
+    role_refusal: first.role_refusal,
+    ...(missing.length ? { missing_permissions: missing } : {}),
+    ...(same && first.backend_code ? { backend_code: first.backend_code } : {}),
     code: "forbidden",
     message:
-      `Your role cannot read this resource in any of the ${attempts} application(s) the search reached, ` +
-      `so no result can be shown (the backend said: ${firstDenial.shape.message}).`,
+      `Your role cannot read this resource in any of the ${denials.length} application(s) the search reached, ` +
+      `so no result can be shown (the backend said: ${reasons.join(" / ")}).`,
     hint: "Ask an organization owner or admin to grant the read/list permission for this resource, then retry. This is not an empty result.",
     status: 403,
   });
@@ -258,17 +285,15 @@ async function aggregateSearch(
   // Leaf calls that actually ran, and how many of them a role refused (403). Every scope
   // refused must not read as "no results" — see allDeniedError.
   let leafAttempts = 0;
-  let deniedLeaves = 0;
   let failedLeaves = 0;
   let skipped = 0;
-  let firstDenial: DiditError | undefined;
+  const denials: DiditError[] = [];
   let firstFailure: DiditError | undefined;
   const noteGap = (error: unknown): void => {
     if (!isScopeGap(error)) throw error;
     skipped++;
     if (isDenied(error)) {
-      deniedLeaves++;
-      firstDenial ??= error as DiditError;
+      denials.push(error as DiditError);
     } else if (((error as DiditError).shape.status ?? 0) >= 500) {
       // A 404/405 is that route being absent from this application: empty, not a failure.
       failedLeaves++;
@@ -277,8 +302,8 @@ async function aggregateSearch(
   };
   /** No row came back and no scope answered: a permission refusal or a failure, never "empty". */
   const everyLeafFailed = (): DiditError | undefined => {
-    if (leafAttempts === 0 || deniedLeaves + failedLeaves !== leafAttempts) return undefined;
-    if (deniedLeaves === leafAttempts) return firstDenial ? allDeniedError(leafAttempts, firstDenial) : undefined;
+    if (leafAttempts === 0 || denials.length + failedLeaves !== leafAttempts) return undefined;
+    if (denials.length === leafAttempts) return allDeniedError(denials);
     return firstFailure;
   };
 
@@ -534,8 +559,7 @@ export async function searchWorkflows(args: SearchArgs & { offset?: unknown }): 
   let skipped = 0;
   let unfinished = 0;
   let leafAttempts = 0;
-  let deniedLeaves = 0;
-  let firstDenial: DiditError | undefined;
+  const denials: DiditError[] = [];
   const batches = await mapWithConcurrency(pairs, FANOUT_CONCURRENCY, async ({ o, a }) => {
     leafAttempts++;
     try {
@@ -553,15 +577,14 @@ export async function searchWorkflows(args: SearchArgs & { offset?: unknown }): 
     } catch (error) {
       if (!isScopeGap(error)) throw error;
       if (isDenied(error)) {
-        deniedLeaves++;
-        firstDenial ??= error as DiditError;
+        denials.push(error as DiditError);
       }
       skipped++;
       return [] as any[];
     }
   });
   // Every application refused this role: say so instead of reporting "no workflows".
-  if (firstDenial && deniedLeaves === leafAttempts) throw allDeniedError(leafAttempts, firstDenial);
+  if (denials.length > 0 && denials.length === leafAttempts) throw allDeniedError(denials);
   const listed = batches.flat();
   let rows = listed.map((r) => labelWorkflowVersion(r, isPublishedVersion(r) ? r : null));
   if (workflow_id) rows = rows.filter((r) => workflowMatchesId(r, String(workflow_id)));
