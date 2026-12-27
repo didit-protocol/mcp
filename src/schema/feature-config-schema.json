@@ -1,5 +1,5 @@
 {
-  "checksum": "sha256:5270f1dafad97430123927544edb38d885fe22062a11e621f258953c8f81f486",
+  "checksum": "sha256:58928de136295f2a5b822be7c2698a51c75a5204a5b244725c93b6f0acd7de45",
   "features": {
     "AGE_ESTIMATION": {
       "description": "Configuration for Age Estimation feature.",
@@ -4178,7 +4178,7 @@
           },
           "nullable": true,
           "required": false,
-          "shape": "{\"<ISO3>\": {\"<DOC_CODE>\": {\"enabled\": 0|1, \"sides\"?: 1|2, \"subtypes\"?: [\"<SUBTYPE_CODE>\", ...]}}}",
+          "shape": "{\"<ISO3>\": {\"<DOC_CODE>\": {\"enabled\": 0|1, \"sides\"?: 1|2, \"require_single_frame\"?: true|false, \"subtypes\"?: [\"<SUBTYPE_CODE>\", ...]}}}",
           "type": "json"
         },
         "duplicated_user_action": {
