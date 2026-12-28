@@ -984,9 +984,10 @@ export const SESSION_TOOLS: readonly RegisteredTool[] = [
       name: "didit_session_validate_signatures",
       description:
         "Re-check the signed documents of an E-signature step and save the result in each signer's validation. Didit re-reads every signed PDF, checks its " +
-        "SHA-256 and, for an Advanced (AES) signature, validates the PAdES signature, the certificate, the revocation data and the timestamp (a Simple signature " +
+        "SHA-256 and, for an Advanced (AES) signature, validates the PAdES signature, the certificate and the timestamp (a Simple signature " +
         "has no digital signature, so only file integrity is checked). Nothing is signed again. Without signature_id every signer of the step is checked and the " +
-        "call fails with 409 if any has not signed; 400 means a stored signed PDF no longer matches its recorded SHA-256. Returns the checked signers.",
+        "call fails with 409 if any has not signed; 400 means a stored signed PDF no longer matches its recorded SHA-256. Returns the checked signers; for AES, " +
+        "each item of validation.documents[] has `revoked`, the signing certificate's revocation status. Didit adds no CRL or OCSP response for its AES signature.",
       inputSchema: {
         type: "object" as const,
         properties: {

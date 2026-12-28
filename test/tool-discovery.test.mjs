@@ -182,6 +182,13 @@ test("search finds the right tool from the words a person would use", async () =
   });
 });
 
+test("search finds the signature check by the revocation status it returns", async () => {
+  await hosted(async (client) => {
+    const found = await search(client, { toolset: "sessions", query: "revocation" });
+    assert.ok(found.matches.some((tool) => tool.name === "didit_session_validate_signatures"), JSON.stringify(found));
+  });
+});
+
 test("search accepts an exact tool name, with or without the prefix, and says so when nothing matches", async () => {
   await hosted(async (client) => {
     assert.equal((await search(client, { query: "didit_lists_entry_upload_face" })).matches[0].name, "didit_lists_entry_upload_face");
