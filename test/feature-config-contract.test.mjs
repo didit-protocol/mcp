@@ -417,3 +417,13 @@ test("the README's config reference is the generated one", () => {
     "README.md's feature-config reference is stale. Run `npm run schema:readme` and commit it.",
   );
 });
+
+test("screen recording has its own warning and does not imply frame injection", () => {
+  const { features } = FEATURE_CONFIG_SCHEMA;
+  for (const feature of ["LIVENESS", "AGE_ESTIMATION"]) {
+    assert.match(features[feature].fields.screen_capture_action.description, /recorded or shared during the selfie/i);
+  }
+  const injection = features.OCR.fields.id_verification_frame_injection_action.description;
+  assert.match(injection, /screen recording alone raises only SCREEN_CAPTURE_DURING_CAPTURE/i);
+  assert.match(injection, /informational on the document step/i);
+});

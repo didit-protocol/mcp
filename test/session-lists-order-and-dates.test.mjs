@@ -20,7 +20,7 @@ const json = (body, status = 200) =>
 const at = (day, time = "00:00:00") => `2026-12-${String(day).padStart(2, "0")}T${time}Z`;
 
 /** The person's organizations, with two applications each: one, because an order is a filter and a filter goes to one organization; `rows(path)` answers one whole list, served one page at a time as the API does. Returns what was asked. */
-function stubFetch(rows = () => [], organizations = ["org-1"]) {
+function stubFetch(rows = () => [], organizations = ["org-1"], cap = Infinity) {
   const asked = [];
   globalThis.fetch = async (url) => {
     const membership = ownerMembershipResponse(url);
@@ -34,7 +34,7 @@ function stubFetch(rows = () => [], organizations = ["org-1"]) {
     asked.push({ path, query: Object.fromEntries(searchParams) });
 
     const offset = Number(searchParams.get("offset") ?? 0);
-    const limit = Number(searchParams.get("limit") ?? 50);
+    const limit = Math.min(Number(searchParams.get("limit") ?? 50), cap);
     const list = rows(path);
     if (list instanceof Response) return list;
 
@@ -149,23 +149,125 @@ test("any other order still needs one application, and so does every order of an
   }
 });
 
-test("both kinds together answer both lists whole, and take no order", async () => {
+test("both kinds together answer both lists whole", async () => {
   const scoped = { organization_id: "org-1", application_id: "org-1-app-a", session_kind: "all" };
   const rows = (kind, status, day) => Array.from({ length: 30 }, (_, i) => ({ session_id: `${kind}-${i}`, status, created_at: at(day) }));
-  const asked = stubFetch((path) => (path.endsWith("/business-sessions/") ? rows("business", "Declined", 1) : rows("user", "Approved", 9)));
+  stubFetch((path) => (path.endsWith("/business-sessions/") ? rows("business", "Declined", 1) : rows("user", "Approved", 9)));
   const { error, body } = await callTool("didit_session_list", scoped);
   assert.equal(error, undefined);
   // The ChatGPT card sums up the rows it is given: cut at 50 it showed 60 verifications and 20 of the 30 declined ones.
   assert.equal(body.count, 60);
   assert.equal(body.results.filter((row) => row.status === "Declined").length, 30);
+});
 
-  asked.length = 0;
-  for (const scope of [scoped, { ...scoped, application_id: undefined }]) {
-    for (const extra of [{}, { fields: "ids", limit: "1" }]) {
-      assert.match((await callTool("didit_session_list", { ...scope, ...extra, ordering: "-created_at" })).error ?? "", /ordering works in one kind/);
+const ONE_APP = { organization_id: "org-1", application_id: "org-1-app-a" };
+/** A list as the API serves it: `days` maps each id to the days it was created and updated on. */
+const listOf = (days) => (ordering) => {
+  const time = ordering.includes("created_at") ? "created_at" : "updated_at";
+  const rows = Object.entries(days).map(([session_id, [created, updated]]) => ({ session_id, status: "Approved", created_at: at(created), updated_at: at(updated) }));
+  rows.sort((a, b) => a[time].localeCompare(b[time]));
+
+  return ordering.startsWith("-") ? rows.reverse() : rows;
+};
+const USERS_A = { u1: [1, 20], u2: [5, 6] };
+const USERS_B = { u3: [3, 16], u4: [7, 8] };
+const COMPANIES_A = { b1: [2, 18], b2: [6, 7] };
+const COMPANIES_B = { b3: [4, 14], b4: [8, 9] };
+const business = (path) => path.replace("/sessions/", "/business-sessions/");
+
+test("both kinds together come in each of the four orders, over one application and several", async () => {
+  const several = {
+    created_at: ["u1", "b1", "u3", "b3"], "-created_at": ["b4", "u4", "b2", "u2"],
+    updated_at: ["u2", "b2", "u4", "b4"], "-updated_at": ["u1", "b1", "u3", "b3"],
+  };
+  const one = {
+    created_at: ["u1", "b1", "u2"], "-created_at": ["b2", "u2", "b1"],
+    updated_at: ["u2", "b2", "b1"], "-updated_at": ["u1", "b1", "b2"],
+  };
+  const organization = "/organization/org-1/sessions/";
+  const scopes = [
+    // The organization's own two lists.
+    [{}, several, { [organization]: { ...USERS_A, ...USERS_B }, [business(organization)]: { ...COMPANIES_A, ...COMPANIES_B } }],
+    // Each application's two lists, when the organization's do not answer.
+    [{}, several, { [APP_A]: USERS_A, [APP_B]: USERS_B, [business(APP_A)]: COMPANIES_A, [business(APP_B)]: COMPANIES_B }],
+    [ONE_APP, one, { [APP_A]: USERS_A, [business(APP_A)]: COMPANIES_A }],
+  ];
+  for (const [scope, expected, lists] of scopes) {
+    for (const [ordering, first] of Object.entries(expected)) {
+      for (const name of ["didit_session_list", "didit_session_search"]) {
+        const asked = stubFetch((path) => (lists[path] ? listOf(lists[path])(ordering) : json({ detail: "No." }, 404)));
+        const limit = name === "didit_session_list" ? String(first.length) : first.length;
+        const { error, body } = await callTool(name, { ...scope, session_kind: "all", compact: true, ordering, limit });
+        assert.equal(error, undefined);
+        assert.deepEqual(ids(body), first, `${name} ${ordering}`);
+        assert.ok(body.results.every((row) => row.session_kind === undefined || row.session_id[0] === row.session_kind[0]));
+        assert.deepEqual([...new Set(asked.map(({ query }) => query.ordering))], [ordering]);
+      }
     }
   }
-  assert.deepEqual(asked, []);
+});
+
+test("both kinds in an order still say which kind the role cannot list", async () => {
+  for (const name of ["didit_session_list", "didit_session_search"]) {
+    stubFetch((path) => (path.includes("/business-sessions/") ? json({ detail: "No." }, 403) : listOf(USERS_A)("-updated_at")));
+    const { error, body } = await callTool(name, { ...ONE_APP, session_kind: "all", ordering: "-updated_at" });
+    assert.equal(error, undefined);
+    assert.deepEqual(ids(body), ["u1", "u2"]);
+    assert.match(body.left_out_note, /business verifications/);
+  }
+});
+
+test("both kinds in an order are refused when a row does not show the time, and for any other order", async () => {
+  for (const scope of [ONE_APP, {}]) {
+    for (const name of ["didit_session_list", "didit_session_search"]) {
+      // Only the business rows lack the time.
+      stubFetch((path) => (path.includes("/business-sessions/") ? [{ session_id: "b1" }] : listOf(USERS_A)("-created_at")));
+      const { error } = await callTool(name, { ...scope, session_kind: "all", ordering: "-created_at" });
+      assert.match(error ?? "", /these rows do not show created_at. Name one application_id, and session_kind user or business/);
+
+      const asked = stubFetch();
+      for (const refused of [{ ordering: "status" }, { ordering: "-updated_at", offset: 1 }]) {
+        const answer = await callTool(name, { ...scope, session_kind: "all", ...refused });
+        assert.match(answer.error ?? "", refused.offset ? /offset works in one kind/ : /ordering must be one of created_at/);
+      }
+      assert.deepEqual(asked, []);
+    }
+  }
+});
+
+// With no limit each list answers its first 50. The 51st user verification is newer than every business one.
+test("both kinds in an order stop where a list with more pages stops", async () => {
+  const minute = (i) => at(20 - Math.floor(i / 60), `12:${String(59 - (i % 60)).padStart(2, "0")}:00`);
+  const users = Array.from({ length: 55 }, (_, i) => ({ session_id: `u${i}`, created_at: minute(i) }));
+  const companies = Array.from({ length: 10 }, (_, i) => ({ session_id: `b${i}`, created_at: at(9 - Math.floor(i / 2), i % 2 ? "01:00:00" : "02:00:00") }));
+  stubFetch((path) => (path.includes("/business-sessions/") ? companies : users));
+  const { error, body } = await callTool("didit_session_list", { ...ONE_APP, session_kind: "all", ordering: "-created_at" });
+
+  assert.equal(error, undefined);
+  assert.equal(body.count, 65);
+  assert.deepEqual(ids(body), users.slice(0, 50).map((row) => row.session_id));
+});
+
+// The API answers Didit staff 25 rows a page, whatever the limit.
+test("an ordered search stops where a capped page stops, and one list alone keeps its page", async () => {
+  const rows = (id, day) => Array.from({ length: 60 }, (_, i) => ({ session_id: `${id}${i}`, created_at: at(day, `12:${String(59 - (i % 60)).padStart(2, "0")}:00`) }));
+  const newest = rows("u", 20).slice(0, 25).map((row) => row.session_id);
+  const search = { ordering: "-created_at", limit: 50 };
+  const kinds = (path) => (path.includes("/business-sessions/") ? rows("b", 9) : rows("u", 20));
+  for (const scope of [ONE_APP, { application_id: "org-1-app-a" }, {}]) {
+    stubFetch(kinds, undefined, 25);
+    const { error, body } = await callTool("didit_session_search", { ...scope, ...search, session_kind: "all" });
+    assert.equal(error, undefined);
+    assert.deepEqual(ids(body), newest);
+    assert.equal(body.returned, 25);
+  }
+  // With no order asked for, nothing is cut: both pages come back.
+  stubFetch(kinds, undefined, 25);
+  assert.equal((await callTool("didit_session_search", { session_kind: "all", limit: 50 })).body.returned, 50);
+  // One kind over several applications, and one list alone.
+  stubFetch(byApplication({ [APP_A]: rows("u", 20), [APP_B]: rows("v", 9) }), undefined, 25);
+  assert.deepEqual(ids((await callTool("didit_session_search", search)).body), newest);
+  assert.deepEqual(ids((await callTool("didit_session_search", { ...ONE_APP, ...search })).body), newest);
 });
 
 // Rows of ids alone show no time, and the rows of AML checks made through the API show no `updated_at`.
@@ -177,7 +279,7 @@ test("rows that do not show the time asked for are refused, and read in one appl
   stubFetch(byApplication(lists));
   for (const filters of [{ session_type: "API", api_service: "AML" }, { fields: "ids" }]) {
     const { error } = await callTool("didit_session_search", { ...filters, ordering: "-updated_at", limit: "1" });
-    assert.match(error ?? "", /ordering works in one application here: these rows do not show updated_at/);
+    assert.match(error ?? "", /ordering works in one application and one kind here: these rows do not show updated_at/);
   }
   const one = await callTool("didit_session_search", { application_id: "org-1-app-a", fields: "ids", ordering: "-updated_at" });
   assert.equal(one.error, undefined);

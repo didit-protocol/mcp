@@ -126,7 +126,9 @@ test("all reads both lists, newest first, and says when one could not be read", 
   denied = false;
   const one = await call("didit_session_list", { session_kind: "all", limit: "1" });
   assert.deepEqual(one.results.map((row) => row.session_id), ["b1"]);
-  await assert.rejects(call("didit_session_list", { session_kind: "all", ordering: "created_at" }), refusal({ field: "ordering" }));
+  const oldest = await call("didit_session_list", { session_kind: "all", ordering: "created_at" });
+  assert.deepEqual(oldest.results.map((row) => row.session_id), ["u1", "b1"]);
+  await assert.rejects(call("didit_session_list", { session_kind: "all", ordering: "status" }), refusal({ field: "ordering", message: /must be one of created_at/ }));
   await assert.rejects(call("didit_session_list", { session_kind: "all", offset: "20" }), refusal({ field: "offset" }));
   await assert.rejects(call("didit_session_list", { session_kind: "all", country: "ESP" }), refusal({ field: "country" }));
   await assert.rejects(call("didit_session_list", { session_kind: "business", document_type: "P" }), refusal({ field: "document_type" }));

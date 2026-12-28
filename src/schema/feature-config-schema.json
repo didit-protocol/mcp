@@ -1,5 +1,5 @@
 {
-  "checksum": "sha256:701b514b44d10794aed98c31aaed85317fe87c0c89e28a197d38f405044ea9f6",
+  "checksum": "sha256:b235a3ec32eb7e3c2da5339a6447027e9a570105e95efe8925b609bbf47fcc4a",
   "features": {
     "AGE_ESTIMATION": {
       "description": "Configuration for Age Estimation feature.",
@@ -240,7 +240,7 @@
           "type": "integer"
         },
         "screen_capture_action": {
-          "description": "Verdict when the selfie is a photo of a screen.",
+          "description": "Verdict when the screen is recorded or shared during the selfie.",
           "enum": [
             "NO_ACTION",
             "REVIEW",
@@ -3684,7 +3684,7 @@
           "type": "json"
         },
         "screen_capture_action": {
-          "description": "Verdict when the selfie is a photo of a screen.",
+          "description": "Verdict when the screen is recorded or shared during the selfie.",
           "enum": [
             "NO_ACTION",
             "REVIEW",
@@ -4222,7 +4222,7 @@
           "type": "integer"
         },
         "id_verification_frame_injection_action": {
-          "description": "Verdict when the camera that captured the document (or the ID-lookup selfie) shows signs of injected frames (FRAME_INJECTION_SUSPECTED). It covers every capture-integrity signal the client reports, including ones a genuine person can produce (a camera the browser does not list, replaced capture functions, an emulator, an external camera), so it defaults to NO_ACTION and the risk is logged as information. Set DECLINE or REVIEW to act on any sign of injection; the proven cases keep id_verification_injection_attack_action.",
+          "description": "Verdict when the camera that captured the document (or the ID-lookup selfie) shows signs of injected frames (FRAME_INJECTION_SUSPECTED). It covers signs of a replaced or false camera, including ones a genuine person can produce (a camera the browser does not list, replaced capture functions, an external camera). Screen recording alone raises only SCREEN_CAPTURE_DURING_CAPTURE, which is informational on the document step. Defaults to NO_ACTION. Set DECLINE or REVIEW to act on suspected injection. Proven cases also follow id_verification_injection_attack_action.",
           "enum": [
             "DECLINE",
             "REVIEW",

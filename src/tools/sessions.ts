@@ -2,7 +2,8 @@ import { apiRequest, checkRequest, getHeaders, orgAppPath, requestContext, resol
 import type { RegisteredTool } from "./registry";
 import { PAGE_PROPS, pageParams } from "../paging";
 import { DOCUMENT_TYPES, SESSION_FILTER_PROPS, SESSION_STATUSES } from "./shared-schema";
-import { searchSessions } from "./search";
+// search imports this file too: each side uses the other only inside a call.
+import { inOrder, searchSessions, SESSION_ORDERS } from "./search";
 // session-explain imports getSessionDecision from here: each side uses the other only inside a call.
 import { explainSessionDecision } from "./session-explain";
 import { mapWithConcurrency, ORG_APP_PROPS } from "../orgapp";
@@ -115,24 +116,23 @@ export async function listSessions(params?: Record<string, any>): Promise<any> {
 async function listSessionKinds({ session_kind, ...filters }: Record<string, any>): Promise<any> {
   assertSessionKindFilters(session_kind, filters);
   if (session_kind !== "all") return listSessionsOfKind(session_kind ?? "user", filters);
-  const oneKind = ["offset", "ordering"].find((field) => filters[field]);
-  if (oneKind) {
-    throw new DiditError({ code: "bad_request", message: `${oneKind} works in one kind: pass session_kind user or business.`, field: oneKind });
-  }
   const { pages, left_out_note } = await bothSessionKinds((kind) => listSessionsOfKind(kind, filters));
   const exact = pages.some((page) => page.total_count !== undefined);
   const sum = (count: (page: any) => unknown) => pages.reduce((total, page) => total + Number(count(page) ?? 0), 0);
+  // A list with more pages can hold rows that belong after its last one, so an ordered answer stops at the shortest such list.
+  const sure = filters.ordering ? pages.filter((page) => page.next).map((page) => page.results.length) : [];
+  const rows = inOrder(pages.flatMap((page) => page.results), filters.ordering);
 
   return {
     count: sum((page) => page.count),
     ...(exact ? { total_count: sum((page) => page.total_count ?? page.count) } : {}),
     ...(pages.some((page) => page.count_is_lower_bound) ? { count_is_lower_bound: true } : {}),
-    results: newestFirst(pages).slice(0, Number(filters.limit) || undefined),
+    results: rows.slice(0, Math.min(Number(filters.limit) || Infinity, ...sure)),
     ...(left_out_note ? { left_out_note } : {}),
   };
 }
 
-/** `document_type` is a filter of the user list only: the business list would ignore it. */
+/** What a call may not combine with its `session_kind`. `document_type` is a filter of the user list only: the business list would ignore it. */
 export function assertSessionKindFilters(kind: unknown, filters: Record<string, any>): void {
   if (kind !== undefined && kind !== "user" && kind !== "business" && kind !== "all") {
     throw new DiditError({ code: "bad_request", message: "session_kind must be user, business or all.", field: "session_kind", allowed: ["user", "business", "all"] });
@@ -143,6 +143,15 @@ export function assertSessionKindFilters(kind: unknown, filters: Record<string, 
   }
   if (filters.document_type !== undefined && kind !== undefined && kind !== "user") {
     throw new DiditError({ code: "bad_request", message: "document_type filters user verifications only: leave session_kind out.", field: "document_type" });
+  }
+  if (kind !== "all") return;
+  // Each list would skip its own rows.
+  if (filters.offset) {
+    throw new DiditError({ code: "bad_request", message: "offset works in one kind: pass session_kind user or business.", field: "offset" });
+  }
+  if (filters.ordering && !SESSION_ORDERS.has(filters.ordering)) {
+    const allowed = [...SESSION_ORDERS];
+    throw new DiditError({ code: "bad_request", message: `With session_kind all, ordering must be one of ${allowed.join(", ")}.`, field: "ordering", allowed });
   }
 }
 
@@ -164,9 +173,6 @@ export async function bothSessionKinds(read: (kind: SessionKind) => Promise<any>
 
 const ofKind = (page: any, kind: SessionKind): any[] =>
   (Array.isArray(page?.results) ? page.results : []).map((row: any) => ({ ...row, session_kind: row.session_kind ?? kind }));
-
-export const newestFirst = (pages: any[]): any[] =>
-  pages.flatMap((page) => page.results).sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
 
 /**
  * When the list's count hit its cap, the exact total from the console's own tab counts (same

@@ -423,7 +423,7 @@ A key that is not listed here is not part of the contract and is dropped silentl
 
 <!-- BEGIN GENERATED FEATURE CONFIG REFERENCE -->
 
-_Generated from `schema/feature-config-schema.json` (contract `sha256:701b514b44d10794aed98c31aaed85317fe87c0c89e28a197d38f405044ea9f6`, schema version 1), which is a copy of the artifact `service-didit-verification` generates from its feature-config serializers. Do not edit by hand — run `npm run schema:readme`._
+_Generated from `schema/feature-config-schema.json` (contract `sha256:b235a3ec32eb7e3c2da5339a6447027e9a570105e95efe8925b609bbf47fcc4a`, schema version 1), which is a copy of the artifact `service-didit-verification` generates from its feature-config serializers. Do not edit by hand — run `npm run schema:readme`._
 
 ### AGE_ESTIMATION
 
@@ -460,7 +460,7 @@ Configuration for Age Estimation feature.
 | `face_search_enabled` | boolean \| null | boolean | Run the 1:N Face Search on the selfie: match it against previously verified users, the face blocklist and allowlist, and store its biometric template for later matching. On by default. Off skips the search, keeps no face template, and leaves the duplicate-face actions with nothing to act on. |
 | `frame_injection_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the camera that captured the selfie shows signs of injected frames (FRAME_INJECTION_SUSPECTED, and INJECTION_ATTACK_DETECTED when the injection is proven). Defaults to NO_ACTION. |
 | `minimum_age_threshold` | integer \| null | integer >=1 <=100 |  |
-| `screen_capture_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the selfie is a photo of a screen. |
+| `screen_capture_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the screen is recorded or shared during the selfie. |
 | `status_rules` | array | array |  |
 | `virtual_camera_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when a virtual camera feed is detected. |
 
@@ -816,7 +816,7 @@ Configuration for Liveness feature.
 | `face_search_enabled` | boolean \| null | boolean | Run the 1:N Face Search on the selfie: match it against previously verified users, the face blocklist and allowlist, and store its biometric template for later matching. On by default. Off skips the search, keeps no face template, and leaves the duplicate-face actions with nothing to act on. |
 | `frame_injection_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the camera that captured the selfie shows signs of injected frames (FRAME_INJECTION_SUSPECTED, and INJECTION_ATTACK_DETECTED when the injection is proven). Defaults to NO_ACTION. |
 | `race_map_similarity_thresholds` | json | {"<race>": {"possible": 0-100, "high": 0-100}} | Accepted and stored, but not applied: it has no effect on the 1:N face search. Every face is compared with the same fixed similarity bands, whatever this object holds: above 68 percent is a match, and 62 to 68 percent is a possible match. |
-| `screen_capture_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the selfie is a photo of a screen. |
+| `screen_capture_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the screen is recorded or shared during the selfie. |
 | `status_rules` | array | array |  |
 | `virtual_camera_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when a virtual camera feed is detected. |
 
@@ -873,7 +873,7 @@ Configuration for OCR/ID Verification feature.
 | `expected_details_mismatch_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the extracted identity contradicts the `expected_details` sent with the session. |
 | `expiration_date_not_detected_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when no expiry date could be read from the document. |
 | `id_document_quality_threshold` | integer \| null | integer >=0 <=100 |  |
-| `id_verification_frame_injection_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the camera that captured the document (or the ID-lookup selfie) shows signs of injected frames (FRAME_INJECTION_SUSPECTED). It covers every capture-integrity signal the client reports, including ones a genuine person can produce (a camera the browser does not list, replaced capture functions, an emulator, an external camera), so it defaults to NO_ACTION and the risk is logged as information. Set DECLINE or REVIEW to act on any sign of injection; the proven cases keep id_verification_injection_attack_action. |
+| `id_verification_frame_injection_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the camera that captured the document (or the ID-lookup selfie) shows signs of injected frames (FRAME_INJECTION_SUSPECTED). It covers signs of a replaced or false camera, including ones a genuine person can produce (a camera the browser does not list, replaced capture functions, an external camera). Screen recording alone raises only SCREEN_CAPTURE_DURING_CAPTURE, which is informational on the document step. Defaults to NO_ACTION. Set DECLINE or REVIEW to act on suspected injection. Proven cases also follow id_verification_injection_attack_action. |
 | `id_verification_injection_attack_action` | string \| null | 'NO_ACTION'\|'REVIEW'\|'DECLINE' | Verdict when the document (or the ID-lookup selfie) was injected rather than captured by the device's own camera (INJECTION_ATTACK_DETECTED): a software virtual camera, a camera feed generated by the page or by browser automation, a hooked camera, or an instrumentation tool attached to the app. Defaults to DECLINE: each of these proves the frames did not come from the device's own camera. Heuristic capture signals (FRAME_INJECTION_SUSPECTED and the others) are not covered here: id_verification_frame_injection_action decides those. |
 | `id_verification_max_retry_attempts` | integer \| null | integer >=2 <=5 |  |
 | `id_verification_name_match_score_threshold` | integer \| null | integer >=0 <=100 |  |

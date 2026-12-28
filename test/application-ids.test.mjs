@@ -165,10 +165,12 @@ test("an all-kinds session search has no offset of its own", async () => {
     client.callTool({ name: "didit_session_search", arguments: { application_ids: ["app-a", "app-b"], session_kind: "all", offset: 20 } }),
   );
   assert.match(answer.content[0].text, /offset works in one kind/);
+  const read = stubFetch();
   const ordered = await withClient("all-ordering-token", (client) =>
     client.callTool({ name: "didit_session_search", arguments: { application_id: "app-a", session_kind: "all", ordering: "created_at" } }),
   );
-  assert.match(ordered.content[0].text, /ordering works in one kind/);
+  assert.equal(ordered.isError, undefined, ordered.content[0].text);
+  assert.deepEqual(read, ["app-a", "app-a"]);
   const hourly = await withClient("hourly-token", (client) =>
     client.callTool({ name: "didit_analytics", arguments: { application_id: "app-a", today_by_hour: true, country: "ESP" } }),
   );

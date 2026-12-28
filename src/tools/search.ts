@@ -4,7 +4,7 @@ import type { RegisteredTool } from "./registry";
 import { CASE_FILTER_PROPS, LAST_N_DAYS_PROP, SESSION_FILTER_PROPS, SESSION_SEARCH_DESCRIPTION, SESSION_STATUSES } from "./shared-schema";
 import { applyRelativeWindow, wholeDays } from "../dates";
 import { apiRequest, orgPath, requestContext, scopeChoiceLines } from "../config";
-import { assertSessionKindFilters, bothSessionKinds, listSessionsOfKind, newestFirst, SESSION_LIST_PATHS } from "./sessions";
+import { assertSessionKindFilters, bothSessionKinds, listSessionsOfKind, SESSION_LIST_PATHS } from "./sessions";
 import { listTransactions } from "./transactions";
 import { caseListParams, listCases } from "./cases";
 import { listUsers } from "./users";
@@ -40,17 +40,17 @@ function createdAtMs(row: any): number {
 }
 
 /**
- * The orders in which the session lists of several applications merge: each list is asked for its first N rows in
- * that order, so the first N of the whole are among them.
+ * The orders in which the session lists of several applications, or of both kinds, merge: each list is asked for
+ * its first N rows in that order, so the first N of the whole are among them.
  */
-const SESSION_ORDERS = new Set(["created_at", "-created_at", "updated_at", "-updated_at"]);
+export const SESSION_ORDERS = new Set(["created_at", "-created_at", "updated_at", "-updated_at"]);
 
 /** The rows of several lists in the order asked for, newest first when none is. Refused when a row does not show the time to order by. */
-function inOrder(rows: any[], ordering: string | undefined): any[] {
+export function inOrder(rows: any[], ordering: string | undefined): any[] {
   if (!ordering) return [...rows].sort((a, b) => createdAtMs(b) - createdAtMs(a));
   const field = ordering.replace("-", "");
   if (rows.some((row) => Number.isNaN(Date.parse(row[field])))) {
-    throw new DiditError({ code: "bad_request", message: `ordering works in one application here: these rows do not show ${field}. Name one with application_id.`, field: "ordering" });
+    throw new DiditError({ code: "bad_request", message: `ordering works in one application and one kind here: these rows do not show ${field}. Name one application_id, and session_kind user or business.`, field: "ordering" });
   }
   const direction = ordering.startsWith("-") ? -1 : 1;
 
@@ -216,10 +216,20 @@ async function aggregateSearch(
   args: SearchArgs,
   orgResourcePath?: string,
   mergeOrders: ReadonlySet<string> = new Set(),
+  sure = { rows: Infinity },
 ): Promise<any> {
   const { organization_id, application_id, application_ids, limit: rawLimit, ...rawFilters } = args;
   const written = applyRelativeWindow(rawFilters); // last_n_days → date_from/date_to
   const limit = searchLimit(rawLimit);
+  const ordered = Boolean(written.ordering); // read before the default order is filled in below
+  // The API can answer fewer rows than asked for and have more (a staff page stops at 25): merged in an order,
+  // the rows are only sure up to the shortest such list. Both kinds of a session search share `sure`.
+  const readRows = (page: any): any[] => {
+    const rows = rowsOf(page);
+    if (ordered && page?.next) sure.rows = Math.min(sure.rows, rows.length);
+
+    return rows;
+  };
 
   const named = namedApplications(application_id, application_ids);
 
@@ -228,7 +238,7 @@ async function aggregateSearch(
     const page = await runForScope(organization_id, application_id, () =>
       listFn({ ...written, limit }),
     );
-    return { results: rowsOf(page).slice(0, limit), aggregated: false, scanned_apps: 1, skipped_apps: 0 };
+    return { results: readRows(page).slice(0, limit), aggregated: false, scanned_apps: 1, skipped_apps: 0 };
   }
 
   // A call that names an APPLICATION acts in that application only: cut the map to the organization
@@ -276,7 +286,7 @@ async function aggregateSearch(
     }
     const page = await runForScope(scopes[0].orgId, scopes[0].appId, () => listFn({ ...filters, limit }));
 
-    return { results: rowsOf(page).slice(0, limit), aggregated: false, scanned_apps: 1, skipped_apps: 0, ...leftOutFields(leftOutOrganizations, leftOutApplications) };
+    return { results: readRows(page).slice(0, limit), aggregated: false, scanned_apps: 1, skipped_apps: 0, ...leftOutFields(leftOutOrganizations, leftOutApplications) };
   }
 
   // Asked for by name: on its own the organization's list goes by `session_number`, which every application counts from 1.
@@ -313,7 +323,7 @@ async function aggregateSearch(
       leafAttempts++;
       try {
         const page = await runForScope(o.orgId, a.appId, () => listFn({ ...filters, limit }));
-        return rowsOf(page).map((r) => ({
+        return readRows(page).map((r) => ({
           ...r,
           organization_id: o.orgId,
           organization_name: o.orgName,
@@ -348,7 +358,7 @@ async function aggregateSearch(
         // A scope that lost an application takes the per-app path above instead, so the
         // organization-wide endpoint is only read where every application it answers for is open,
         // and no row of a lost application is fetched.
-        return rowsOf(page).map((r) => ({
+        return readRows(page).map((r) => ({
           organization_id: o.orgId,
           organization_name: o.orgName,
           ...r,
@@ -360,7 +370,7 @@ async function aggregateSearch(
         return fanOutOrg(o);
       }
     });
-    const merged = inOrder(batches.flat(), asked).slice(0, limit);
+    const merged = inOrder(batches.flat(), asked).slice(0, Math.min(limit, sure.rows));
     const fatal = merged.length ? undefined : everyLeafFailed();
     if (fatal) throw fatal;
     return {
@@ -384,7 +394,7 @@ async function aggregateSearch(
     leafAttempts++;
     try {
       const page = await runForScope(o.orgId, a.appId, () => listFn({ ...filters, limit }));
-      return rowsOf(page).map((r) => ({
+      return readRows(page).map((r) => ({
         ...r,
         organization_id: o.orgId,
         organization_name: o.orgName,
@@ -396,7 +406,7 @@ async function aggregateSearch(
       return [] as any[];
     }
   });
-  const merged = inOrder(batches.flat(), asked).slice(0, limit);
+  const merged = inOrder(batches.flat(), asked).slice(0, Math.min(limit, sure.rows));
   const fatal = merged.length ? undefined : everyLeafFailed();
   if (fatal) throw fatal;
   return {
@@ -419,16 +429,12 @@ export async function searchSessions(given: SearchArgs): Promise<any> {
 
 async function searchSessionKinds({ session_kind, ...args }: SearchArgs): Promise<any> {
   assertSessionKindFilters(session_kind, args);
+  const sure = { rows: Infinity };
   const search = (kind: "user" | "business") =>
-    aggregateSearch((params) => listSessionsOfKind(kind, params), args, SESSION_LIST_PATHS[kind], SESSION_ORDERS);
+    aggregateSearch((params) => listSessionsOfKind(kind, params), args, SESSION_LIST_PATHS[kind], SESSION_ORDERS, sure);
   if (session_kind !== "all") return search(session_kind ?? "user");
-  // Each kind would skip or order its own rows: the merged list has neither an offset nor an order of its own.
-  const oneKind = ["offset", "ordering"].find((field) => args[field]);
-  if (oneKind) {
-    throw new DiditError({ code: "bad_request", message: `${oneKind} works in one kind: pass session_kind user or business.`, field: oneKind });
-  }
   const { pages, left_out_note } = await bothSessionKinds(search);
-  const results = newestFirst(pages).slice(0, searchLimit(args.limit));
+  const results = inOrder(pages.flatMap((page) => page.results), args.ordering).slice(0, Math.min(searchLimit(args.limit), sure.rows));
   const notes = [...pages.map((page) => page.left_out_note), left_out_note].filter(Boolean).join(" ");
   // Each kind reads the applications on its own: what either one could not read is missing from the answer.
   const counted = (field: string) => (pages.some((page) => page[field] !== undefined) ? { [field]: Math.max(...pages.map((page) => page[field] ?? 0)) } : {});
