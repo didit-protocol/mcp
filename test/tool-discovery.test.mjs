@@ -200,6 +200,16 @@ test("search accepts an exact tool name, with or without the prefix, and says so
   });
 });
 
+test("the search summary of a decision change still asks for confirmation and warns about the email", async () => {
+  await hosted(async (client) => {
+    const { matches } = await search(client, { query: "didit_session_update_status" });
+    const { description, loaded } = matches.find((tool) => tool.name === "didit_session_update_status");
+    assert.equal(loaded, false, "the summary is all this connection has read");
+    assert.match(description, /explicit user confirmation of the session, new decision and any email recipient/);
+    assert.match(description, /email cannot be recalled/);
+  }, select("cases"));
+});
+
 test("describe returns the full description and schema, and suggests names for a miss", async () => {
   await hosted(async (client) => {
     const { structuredContent } = await client.callTool({

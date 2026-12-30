@@ -220,7 +220,25 @@ export async function getSessionDecision(sessionId: string): Promise<any> {
   return apiRequest(`/session/${sid(sessionId)}/decision/`);
 }
 
+/** What the API refuses with In Review, present or empty: the return does not email the applicant and reopens no step. */
+const NOT_WITH_IN_REVIEW = ["email_preview_token", "nodes_to_resubmit", "link_to_session_id", "link_reason"];
+
+/**
+ * In Review is accepted from Approved or Declined only: the API holds the session's row while it
+ * checks that, so its 400 is the answer for any other status, never a read made here beforehand.
+ */
 export async function updateSessionStatus(sessionId: string, data: Record<string, any>): Promise<any> {
+  if (data.new_status === "In Review") {
+    const field = data.send_email ? "send_email" : NOT_WITH_IN_REVIEW.find((key) => data[key] !== undefined);
+    if (field) {
+      throw new DiditError({
+        code: "bad_request",
+        message: `${field} cannot be used when a session returns to In Review.`,
+        field,
+        hint: "Send new_status and, if there is a reason, comment. The applicant gets no email.",
+      });
+    }
+  }
   return apiRequest(`/session/${sid(sessionId)}/update-status/`, { method: "PATCH", json: data });
 }
 
@@ -759,12 +777,12 @@ export const SESSION_TOOLS: readonly RegisteredTool[] = [
   {
     def: {
       name: "didit_session_update_status",
-      description: "Overwrite a session's decision by approving, declining, or requesting resubmission; optionally send a notification email that cannot be recalled. Before calling, obtain explicit user confirmation of the session, new decision, and any email recipient. For resubmission, pass new_status='Resubmitted' and nodes_to_resubmit; already-approved steps are kept. Preview the email with didit_session_email_preview.",
+      description: "Obtain explicit user confirmation of the session, new decision and any email recipient, then overwrite the decision: approve, decline, request resubmission, or return an Approved or Declined one to In Review. The optional email cannot be recalled. In Review takes only a comment and does not email the applicant. For resubmission, pass new_status='Resubmitted' and nodes_to_resubmit; already-approved steps are kept. Preview the email with didit_session_email_preview.",
       inputSchema: {
         type: "object" as const,
         properties: {
           session_id: { type: "string" },
-          new_status: { type: "string", enum: ["Approved", "Declined", "Resubmitted"], description: "New decision status" },
+          new_status: { type: "string", enum: ["Approved", "Declined", "Resubmitted", "In Review"], description: "New decision status" },
           comment: { type: "string", description: "Reviewer note stored on the audit trail" },
           nodes_to_resubmit: {
             type: "array",

@@ -165,6 +165,43 @@ test("a status change sends the steps to resubmit as {node_id, feature}", async 
   }]);
 });
 
+test("a decided session returns to In Review with its comment alone", async (t) => {
+  const calls = backend(t);
+  await call("didit_session_update_status", { session_id: SESSION, new_status: "In Review", comment: "New information" });
+  await call("didit_session_update_status", { session_id: SESSION, new_status: "In Review", send_email: false });
+  const path = `/session/${SESSION}/update-status/`;
+  assert.deepEqual(calls.map(request), [
+    { method: "PATCH", path, query: {}, body: { new_status: "In Review", comment: "New information" } },
+    { method: "PATCH", path, query: {}, body: { new_status: "In Review", send_email: false } },
+  ]);
+});
+
+test("In Review refuses an email, steps to redo and a link before anything is sent", async (t) => {
+  const calls = backend(t);
+  for (const [field, value] of [
+    ["send_email", true],
+    ["email_preview_token", "r"],
+    ["email_preview_token", ""],
+    ["nodes_to_resubmit", []],
+    ["link_to_session_id", SESSION],
+    ["link_reason", "Same person"],
+  ]) {
+    await assert.rejects(
+      call("didit_session_update_status", { session_id: SESSION, new_status: "In Review", [field]: value }),
+      refusal({ code: "bad_request", field }),
+      field,
+    );
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("the API's refusal of In Review from another status reaches the caller", async (t) => {
+  const body = { new_status: ["Only Approved or Declined sessions can return to In Review."] };
+  backend(t, () => ({ status: 400, body }));
+  await assert.rejects(call("didit_session_update_status", { session_id: SESSION, new_status: "In Review" }), (error) =>
+    refusal({ status: 400 })(error) && /Only Approved or Declined sessions/.test(JSON.stringify(error.shape)));
+});
+
 test("sharing names the application the token is for", async (t) => {
   const calls = backend(t);
   await call("didit_session_share", { session_id: SESSION, for_application_id: "app-2", ttl_in_seconds: 600 });
