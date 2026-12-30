@@ -809,8 +809,9 @@ export function createServer(
         type: "object" as const,
         properties: {
           email: { type: "string", description: "Email address the code was originally sent to" },
+          password: { type: "string", description: "Password used for the latest registration with this email address." },
         },
-        required: ["email"],
+        required: ["email", "password"],
       },
     },
     {
@@ -2043,7 +2044,7 @@ export function createServer(
         result = keepSignIn(await auth.verifyEmail(args!.email as string, args!.code as string), { hosted });
         break;
       case "didit_account_resend_otp":
-        result = await auth.resendOtp(args!.email as string);
+        result = await auth.resendOtp(args!.email as string, args!.password as string);
         break;
       case "didit_account_login":
         result = keepSignIn(await auth.login(args!.email as string, args!.password as string), { hosted });

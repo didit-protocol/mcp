@@ -374,6 +374,36 @@ function newAccountBackend(url) {
   return json({ results: [] });
 }
 
+test("didit_account_resend_otp sends the latest registration password only in the request body", async () => {
+  const name = "didit_account_resend_otp";
+  const args = { email: "dev@example.test", password: "local-fixture" };
+  const reply = { email: args.email, message: "A new verification code has been sent to your email." };
+  await withLocalServer(() => json(reply), async (client, seen) => {
+    const res = await client.callTool({ name, arguments: args });
+    assert.deepEqual(parsed(res), reply);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].method, "POST");
+    assert.equal(seen[0].url, `${AUTH}/programmatic/resend-otp/`);
+    assert.deepEqual(JSON.parse(seen[0].body), args);
+    assert.ok(!JSON.stringify(res).includes(args.password));
+    const { tools } = await client.listTools();
+    const { inputSchema } = tools.find((tool) => tool.name === name);
+    assert.equal(inputSchema.properties.password.type, "string");
+    assert.deepEqual(inputSchema.required, ["email", "password"]);
+  });
+});
+
+test("didit_account_resend_otp refuses a missing or blank password before sending", async () => {
+  await withLocalServer(() => json({}), async (client, seen) => {
+    for (const password of [undefined, "", "  ", null, 42]) {
+      const res = await client.callTool({ name: "didit_account_resend_otp", arguments: { email: "dev@example.test", password } });
+      assert.equal(res.isError, true);
+      assert.match(res.content[0].text, /password/i);
+    }
+    assert.equal(seen.length, 0);
+  });
+});
+
 test("sign up, then use the account in the same conversation: no token is passed by the model", async () => {
   await withCredentialsFile(async (file) => {
     await withLocalServer(newAccountBackend, async (client, seen) => {

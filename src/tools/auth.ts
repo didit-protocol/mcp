@@ -112,12 +112,15 @@ export async function verify2fa(tempToken: string, code: string): Promise<any> {
   );
 }
 
-export async function resendOtp(email: string): Promise<any> {
+export async function resendOtp(email: string, password: string): Promise<any> {
+  if (typeof password !== "string" || !password.trim()) {
+    throw new DiditError({ code: "bad_request", message: "The latest registration password is required.", field: "password" });
+  }
   return apiRequest("/programmatic/resend-otp/", {
     method: "POST",
     baseUrl: DIDIT_AUTH_BASE_URL,
     headers: JSON_HEADERS,
-    json: { email },
+    json: { email, password },
   });
 }
 
